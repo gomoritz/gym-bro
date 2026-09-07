@@ -87,6 +87,10 @@ enum DebugLogicTests {
         testReplaceExerciseIsSessionScoped_R1(context)
         testReplaceWithExerciseAlreadyInSplit_R2(context)
         testNextExerciseAfterReplacement_R3(context)
+        testSplitOrderPersistsAcrossSave_O1(context)
+        testLegacySplitWithoutStoredOrder_O2(context)
+        testExercisesMissingFromOrderGoLast_O3(context)
+        testStartSessionUsesSplitOrder_O4(context)
 
         log("==== summary: \(passCount) passed, \(knownIssueCount) known-issue, \(failCount) failed ====")
         writeReport()
@@ -174,7 +178,7 @@ enum DebugLogicTests {
         let ctx = context
         let exercise = Exercise(name: "Squat", targetWeight: 60, targetSets: 3, minReps: 5, maxReps: 8)
         let split = Split(name: "Legs")
-        split.exercises = [exercise]
+        split.setExercises([exercise])
         ctx.insert(exercise); ctx.insert(split)
 
         let session = WorkoutSession(startTime: Date(), split: split)
@@ -209,7 +213,7 @@ enum DebugLogicTests {
     private static func testFinalTargetSetPromotesFinishExercise(_ context: ModelContext) {
         let exercise = Exercise(name: "Button Priority", targetWeight: 20, targetSets: 2, minReps: 8, maxReps: 12)
         let split = Split(name: "Button Priority")
-        split.exercises = [exercise]
+        split.setExercises([exercise])
         context.insert(exercise); context.insert(split)
 
         let session = WorkoutSession(startTime: Date(), split: split)
@@ -326,7 +330,7 @@ enum DebugLogicTests {
         let a = Exercise(name: "A-lift", targetWeight: 20, targetSets: 2, minReps: 8, maxReps: 12)
         let b = Exercise(name: "B-lift", targetWeight: 20, targetSets: 2, minReps: 8, maxReps: 12)
         let split = Split(name: "Full")
-        split.exercises = [a, b]
+        split.setExercises([a, b])
         ctx.insert(a); ctx.insert(b); ctx.insert(split)
 
         let base = Date()
@@ -363,7 +367,7 @@ enum DebugLogicTests {
     private static func testOutOfRangeSetTime_Suspicion5(_ context: ModelContext) {
         let ctx = context
         let ex = Exercise(name: "OOR", targetWeight: 20, targetSets: 3, minReps: 8, maxReps: 12)
-        let split = Split(name: "S"); split.exercises = [ex]
+        let split = Split(name: "S"); split.setExercises([ex])
         ctx.insert(ex); ctx.insert(split)
 
         let base = Date()
@@ -438,7 +442,7 @@ enum DebugLogicTests {
     private static func testAddEditDeleteRoundTrip_FlowA(_ context: ModelContext) {
         let ctx = context
         let ex = Exercise(name: "Flow", targetWeight: 20, targetSets: 3, minReps: 8, maxReps: 12)
-        let split = Split(name: "S"); split.exercises = [ex]
+        let split = Split(name: "S"); split.setExercises([ex])
         ctx.insert(ex); ctx.insert(split)
         let base = Date()
         let session = WorkoutSession(startTime: base, endTime: base.addingTimeInterval(3600), split: split)
@@ -494,7 +498,7 @@ enum DebugLogicTests {
         category.exercises = [a, b, c]
 
         let split = Split(name: "\(tag)-Split")
-        split.exercises = [a, c]
+        split.setExercises([a, c])
 
         ctx.insert(category); ctx.insert(a); ctx.insert(b); ctx.insert(c); ctx.insert(split)
 
@@ -625,6 +629,198 @@ enum DebugLogicTests {
               splitExercises.count == 2 && Set(splitExercises.map { $0.id }) == Set([f.a.id, f.c.id]),
               "split=\(splitExercises.map { $0.name })")
     }
+
+    // MARK: - O1-O4: explicit split ordering (Split.exerciseOrder / orderedExercises)
+
+    private struct OrderFixture {
+        let exercises: [Exercise]
+        let split: Split
+    }
+
+    /// Builds `count` exercises named "<tag>-1" ... and a split containing them in
+    /// exactly that order, then saves.
+    private static func makeOrderFixture(_ ctx: ModelContext, tag: String, count: Int) -> OrderFixture {
+        let exercises = (1...count).map { Exercise(name: "\(tag)-\($0)", targetWeight: 20, targetSets: 3, minReps: 8, maxReps: 12) }
+        exercises.forEach { ctx.insert($0) }
+
+        let split = Split(name: "\(tag)-Split")
+        split.setExercises(exercises)
+        ctx.insert(split)
+        try? ctx.save()
+
+        return OrderFixture(exercises: exercises, split: split)
+    }
+
+    /// Mirrors SwiftUI's `move(fromOffsets:toOffset:)` for a single source index —
+    /// the operation `SplitDetailView.moveExercise` performs. SwiftUI is deliberately
+    /// not imported into this file: the extra overloads push one of the older test
+    /// expressions past the type-checker's time limit.
+    private static func moved<T>(_ items: [T], from source: Int, to destination: Int) -> [T] {
+        var result = items
+        let item = result.remove(at: source)
+        result.insert(item, at: destination > source ? destination - 1 : destination)
+        return result
+    }
+
+    private static func refetchSplit(_ ctx: ModelContext, id: UUID) -> Split? {
+        let all = (try? ctx.fetch(FetchDescriptor<Split>())) ?? []
+        return all.first { $0.id == id }
+    }
+
+    /// O1: a user reorder survives `context.save()` and a refetch.
+    private static func testSplitOrderPersistsAcrossSave_O1(_ ctx: ModelContext) {
+        let f = makeOrderFixture(ctx, tag: "O1", count: 3)
+        let (a, b, c) = (f.exercises[0], f.exercises[1], f.exercises[2])
+
+        check("O1.initial order is A, B, C",
+              f.split.orderedExercises.map { $0.id } == [a.id, b.id, c.id],
+              "order=\(f.split.orderedExercises.map { $0.name })")
+
+        // Same move SplitDetailView performs: drag C to the front -> C, A, B.
+        f.split.reorderExercises(moved(f.split.orderedExercises, from: 2, to: 0))
+        try? ctx.save()
+
+        guard let fetched = refetchSplit(ctx, id: f.split.id) else {
+            check("O1.split refetched after save", false); return
+        }
+        check("O1.split refetched after save", true)
+
+        check("O1.order after save+refetch is C, A, B",
+              fetched.orderedExercises.map { $0.id } == [c.id, a.id, b.id],
+              "order=\(fetched.orderedExercises.map { $0.name })")
+        check("O1.stored exerciseOrder is C, A, B",
+              fetched.exerciseOrder == [c.id, a.id, b.id],
+              "stored=\(fetched.exerciseOrder?.count ?? -1) ids")
+        check("O1.no exercise lost by reordering",
+              Set(fetched.orderedExercises.map { $0.id }) == Set([a.id, b.id, c.id]),
+              "count=\(fetched.orderedExercises.count)")
+
+        // A second save must not shuffle anything back.
+        try? ctx.save()
+        check("O1.order stable across a second save",
+              fetched.orderedExercises.map { $0.id } == [c.id, a.id, b.id],
+              "order=\(fetched.orderedExercises.map { $0.name })")
+    }
+
+    /// O2: legacy splits (stored before `exerciseOrder` existed) still list every
+    /// exercise, in a deterministic fallback order.
+    private static func testLegacySplitWithoutStoredOrder_O2(_ ctx: ModelContext) {
+        let f = makeOrderFixture(ctx, tag: "O2", count: 3)
+
+        // Simulate pre-migration data: relationship populated, no stored order.
+        f.split.exerciseOrder = nil
+        try? ctx.save()
+
+        guard let fetched = refetchSplit(ctx, id: f.split.id) else {
+            check("O2.split refetched", false); return
+        }
+
+        let ordered = fetched.orderedExercises
+        check("O2.legacy split still lists all 3 exercises", ordered.count == 3,
+              "count=\(ordered.count)")
+        check("O2.legacy split contains exactly the right exercises",
+              Set(ordered.map { $0.id }) == Set(f.exercises.map { $0.id }))
+        check("O2.fallback order is by name",
+              ordered.map { $0.name } == f.exercises.map { $0.name }.sorted(),
+              "order=\(ordered.map { $0.name })")
+        check("O2.fallback order is deterministic across reads",
+              fetched.orderedExercises.map { $0.id } == ordered.map { $0.id })
+
+        // Adding an exercise to a legacy split pins the implicit order down first,
+        // so the existing entries keep their positions.
+        let extra = Exercise(name: "O2-0-added-later")
+        ctx.insert(extra)
+        fetched.addExercise(extra)
+        try? ctx.save()
+        check("O2.newly added exercise goes last despite sorting first by name",
+              fetched.orderedExercises.map { $0.id } == ordered.map { $0.id } + [extra.id],
+              "order=\(fetched.orderedExercises.map { $0.name })")
+    }
+
+    /// O3: exercises that reached the relationship without an entry in
+    /// `exerciseOrder` (e.g. a CloudKit merge from an older build) go last, and
+    /// stale IDs in `exerciseOrder` are ignored.
+    private static func testExercisesMissingFromOrderGoLast_O3(_ ctx: ModelContext) {
+        let f = makeOrderFixture(ctx, tag: "O3", count: 2)
+        let (a, b) = (f.exercises[0], f.exercises[1])
+
+        // Bypass addExercise on purpose: this is what a sync merge looks like.
+        let zeta = Exercise(name: "O3-zeta")
+        let alpha = Exercise(name: "O3-alpha")
+        ctx.insert(zeta); ctx.insert(alpha)
+        f.split.exercises?.append(zeta)
+        f.split.exercises?.append(alpha)
+        try? ctx.save()
+
+        guard let fetched = refetchSplit(ctx, id: f.split.id) else {
+            check("O3.split refetched", false); return
+        }
+
+        check("O3.ordered exercises come first, unordered ones last (by name)",
+              fetched.orderedExercises.map { $0.id } == [a.id, b.id, alpha.id, zeta.id],
+              "order=\(fetched.orderedExercises.map { $0.name })")
+        check("O3.nothing dropped", fetched.orderedExercises.count == 4,
+              "count=\(fetched.orderedExercises.count)")
+
+        // A stale ID (exercise removed elsewhere) must be skipped, not crash.
+        fetched.exerciseOrder = [a.id, UUID(), b.id]
+        try? ctx.save()
+        check("O3.stale IDs in exerciseOrder are ignored",
+              fetched.orderedExercises.map { $0.id } == [a.id, b.id, alpha.id, zeta.id],
+              "order=\(fetched.orderedExercises.map { $0.name })")
+
+        // Removing keeps both sides in sync.
+        fetched.removeExercise(b)
+        try? ctx.save()
+        check("O3.removed exercise is gone from the order",
+              fetched.orderedExercises.map { $0.id } == [a.id, alpha.id, zeta.id],
+              "order=\(fetched.orderedExercises.map { $0.name })")
+        check("O3.removed exercise is gone from exerciseOrder",
+              !(fetched.exerciseOrder ?? []).contains(b.id))
+        check("O3.removed exercise is gone from the relationship",
+              !fetched.containsExercise(b))
+    }
+
+    /// O4: the running session inherits the planned order, and the skipped-exercise
+    /// list derived at the end of a session uses it too.
+    private static func testStartSessionUsesSplitOrder_O4(_ ctx: ModelContext) {
+        let f = makeOrderFixture(ctx, tag: "O4", count: 3)
+        let (a, b, c) = (f.exercises[0], f.exercises[1], f.exercises[2])
+
+        // C, A, B
+        f.split.reorderExercises(moved(f.split.orderedExercises, from: 2, to: 0))
+        try? ctx.save()
+
+        let starting = SessionManager()
+        starting.startSession(for: f.split, context: ctx)
+        check("O4.startSession snapshots the planned order",
+              starting.sessionExercises.map { $0.id } == [c.id, a.id, b.id],
+              "session=\(starting.sessionExercises.map { $0.name })")
+        check("O4.starting-exercise picker is offered for a 3-exercise split",
+              starting.isChoosingStartingExercise)
+
+        // Same order via the harness entry point, plus the derived skipped list.
+        let session = WorkoutSession(startTime: Date(), split: f.split)
+        ctx.insert(session)
+        try? ctx.save()
+
+        let m = SessionManager()
+        m.configureForTesting(split: f.split, session: session, context: ctx)
+        check("O4.session list is C, A, B",
+              m.sessionExercises.map { $0.id } == [c.id, a.id, b.id],
+              "session=\(m.sessionExercises.map { $0.name })")
+        check("O4.first exercise is C", m.currentExercise?.id == c.id,
+              "current=\(m.currentExercise?.name ?? "nil")")
+        check("O4.remaining is A, then B",
+              m.remainingExercisesInSplit.map { $0.id } == [a.id, b.id],
+              "remaining=\(m.remainingExercisesInSplit.map { $0.name })")
+
+        m.logSet(weight: 20, reps: 10)
+        WorkoutPersistence.recomputeDerivedState(for: session, split: f.split, in: ctx)
+        check("O4.skipped IDs follow the planned order (A before B)",
+              session.skippedExerciseIds == [a.id, b.id],
+              "skipped=\(session.skippedExerciseIds?.count ?? -1) ids")
+    }
 }
 
 // MARK: - Seed data for manual / screenshot UI testing
@@ -660,7 +856,7 @@ enum DebugSeed {
         [chest, row, curl, plank].forEach { context.insert($0) }
 
         let split = Split(name: "Upper Body")
-        split.exercises = [chest, row, curl, plank]
+        split.setExercises([chest, row, curl, plank])
         context.insert(split)
 
         // Historical sessions. Chest Press progresses so the newest session fires

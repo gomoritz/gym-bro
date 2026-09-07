@@ -71,7 +71,8 @@ struct SplitListView: View {
                             Text(split.name)
                                 .font(.headline)
 
-                            if let exercises = split.exercises, !exercises.isEmpty {
+                            let exercises = split.orderedExercises
+                            if !exercises.isEmpty {
                                 Text("\(exercises.count) exercise\(exercises.count > 1 ? "s" : "")")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
@@ -84,7 +85,8 @@ struct SplitListView: View {
 
                         Spacer()
 
-                        if let count = split.exercises?.count, count > 0 {
+                        let count = split.orderedExercises.count
+                        if count > 0 {
                             Text("\(count)")
                                 .font(.system(.subheadline, design: .rounded, weight: .semibold))
                                 .foregroundStyle(.blue)

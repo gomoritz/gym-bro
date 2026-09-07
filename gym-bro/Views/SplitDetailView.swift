@@ -26,7 +26,8 @@ struct SplitDetailView: View {
     var body: some View {
         List {
             Section("Exercises") {
-                if let exercises = split.exercises, !exercises.isEmpty {
+                let exercises = split.orderedExercises
+                if !exercises.isEmpty {
                     ForEach(exercises) { exercise in
                         HStack {
                             VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
@@ -71,7 +72,7 @@ struct SplitDetailView: View {
                 }
             }
 
-            if let exercises = split.exercises, !exercises.isEmpty {
+            if !split.orderedExercises.isEmpty {
                 Section {
                     Button {
                         startWorkout()
@@ -139,11 +140,30 @@ struct SplitDetailView: View {
     }
 
     private func removeExerciseFromSplit(offsets: IndexSet) {
-        split.exercises?.remove(atOffsets: offsets)
+        // Offsets index into the list the user sees, i.e. `orderedExercises`.
+        let ordered = split.orderedExercises
+        for index in offsets where ordered.indices.contains(index) {
+            split.removeExercise(ordered[index])
+        }
+        persist()
     }
 
     private func moveExercise(from source: IndexSet, to destination: Int) {
-        split.exercises?.move(fromOffsets: source, toOffset: destination)
+        // Reorder a local copy and persist the result as the explicit order.
+        // The relationship array is never reordered: SwiftData does not preserve
+        // its order, so a sync merge would undo the move a moment later.
+        var ordered = split.orderedExercises
+        ordered.move(fromOffsets: source, toOffset: destination)
+        split.reorderExercises(ordered)
+        persist()
+    }
+
+    private func persist() {
+        do {
+            try modelContext.save()
+        } catch {
+            logger.error("Failed to save split changes: \(error.localizedDescription)")
+        }
     }
 }
 
@@ -212,7 +232,7 @@ struct ExercisePickerView: View {
 
                         Spacer()
 
-                        if split.exercises?.contains(exercise) == true {
+                        if split.containsExercise(exercise) {
                             Image(systemName: "checkmark.circle.fill")
                                 .foregroundStyle(.green)
                                 .font(.title2)
@@ -243,12 +263,12 @@ struct ExercisePickerView: View {
     }
 
     func toggleExercise(_ exercise: Exercise) {
-        if split.exercises == nil { split.exercises = [] }
-
-        if let index = split.exercises?.firstIndex(of: exercise) {
-            split.exercises?.remove(at: index)
+        // Both paths keep `split.exerciseOrder` in sync; newly selected exercises
+        // land at the end of the planned order, in selection order.
+        if split.containsExercise(exercise) {
+            split.removeExercise(exercise)
         } else {
-            split.exercises?.append(exercise)
+            split.addExercise(exercise)
         }
     }
 }

@@ -115,7 +115,7 @@ struct ExerciseListView: View {
                     if !activeExerciseIDs.contains(exercise.id) {
                         Button(role: .destructive) {
                             withAnimation {
-                                modelContext.delete(exercise)
+                                deleteExercise(exercise)
                             }
                         } label: {
                             Label("Delete", systemImage: "trash")
@@ -126,6 +126,17 @@ struct ExerciseListView: View {
         }
     }
 
+    /// Deletes an exercise everywhere. SwiftData prunes it from each split's
+    /// `exercises` relationship on its own, but not from the split's explicit
+    /// `exerciseOrder`, so unlink it through `removeExercise` first to keep the
+    /// two representations in sync (`orderedExercises` tolerates stale IDs, but
+    /// they would otherwise accumulate forever).
+    private func deleteExercise(_ exercise: Exercise) {
+        for split in exercise.splits ?? [] {
+            split.removeExercise(exercise)
+        }
+        modelContext.delete(exercise)
+    }
 }
 
 struct ExerciseFormView: View {

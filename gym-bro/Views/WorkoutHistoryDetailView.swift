@@ -143,7 +143,8 @@ struct WorkoutHistoryDetailView: View {
                                     .font(.headline)
                                     .foregroundStyle(.primary)
 
-                                if let exercises = split.exercises, !exercises.isEmpty {
+                                let exercises = split.orderedExercises
+                                if !exercises.isEmpty {
                                     Text("\(exercises.count) exercise\(exercises.count > 1 ? "s" : "")")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
@@ -513,14 +514,13 @@ struct WorkoutHistoryDetailView: View {
 
     private var skippedExercises: [Exercise] {
         guard let ids = session.skippedExerciseIds,
-              let splitExercises = session.split?.exercises
+              let split = session.split
         else {
             return []
         }
+        // Planned order, not alphabetical: this list mirrors the split layout.
         let requested = Set(ids)
-        return splitExercises
-            .filter { requested.contains($0.id) }
-            .sorted { $0.name < $1.name }
+        return split.orderedExercises.filter { requested.contains($0.id) }
     }
 
     private func exerciseTimelineView(_ exercise: Exercise, number: Int) -> some View {

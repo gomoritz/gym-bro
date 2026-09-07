@@ -171,10 +171,11 @@ struct WorkoutPersistence {
         session.actualExerciseOrder = orderSeen.isEmpty ? nil : orderSeen
 
         let resolvedSplit = split ?? session.split
-        if let resolvedSplit = resolvedSplit,
-           let allExercises = resolvedSplit.exercises {
+        if let resolvedSplit = resolvedSplit {
+            // Planned order, so the skipped list reads in the order the user
+            // laid the split out rather than in relationship order.
             let performedIds = Set(orderSeen)
-            let skippedIds = allExercises
+            let skippedIds = resolvedSplit.orderedExercises
                 .map { $0.id }
                 .filter { !performedIds.contains($0) }
 

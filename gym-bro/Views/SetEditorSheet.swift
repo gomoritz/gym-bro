@@ -298,20 +298,20 @@ struct AddExerciseToWorkoutSheet: View {
 
     private var skippedIds: Set<UUID> {
         guard let ids = session.skippedExerciseIds,
-              let splitExercises = session.split?.exercises
+              let split = session.split
         else {
             return []
         }
         let requested = Set(ids)
-        return Set(splitExercises.filter { requested.contains($0.id) }.map { $0.id })
+        return Set(split.orderedExercises.filter { requested.contains($0.id) }.map { $0.id })
     }
 
     private var skippedExercises: [Exercise] {
-        guard let splitExercises = session.split?.exercises else { return [] }
-        return splitExercises
+        // Planned order, not alphabetical: this list mirrors the split layout.
+        guard let split = session.split else { return [] }
+        return split.orderedExercises
             .filter { skippedIds.contains($0.id) }
             .filter { matchesSearch($0) }
-            .sorted { $0.name < $1.name }
     }
 
     private var otherExercises: [Exercise] {

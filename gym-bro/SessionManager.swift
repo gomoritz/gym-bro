@@ -26,8 +26,9 @@ class SessionManager: Identifiable, Hashable {
 
     /// Session-local, stably ordered exercise list for the running workout.
     ///
-    /// Snapshotted from `split.exercises` when the session starts. `split.exercises`
-    /// is a SwiftData many-to-many relationship with no ordering guarantee: it can be
+    /// Snapshotted from `split.orderedExercises` when the session starts, so it
+    /// carries the user's planned order. The underlying `split.exercises` is a
+    /// SwiftData many-to-many relationship with no ordering guarantee: it can be
     /// re-materialized (and reordered) on any `context.save()`, so indexing into it is
     /// unsafe for live session state. Everything in-session — current exercise,
     /// remaining exercises, the next/starting/replacement pickers — resolves against
@@ -149,9 +150,9 @@ class SessionManager: Identifiable, Hashable {
         self.pendingSplit = split
         self.currentLocation = location
         self.modelContext = context
-        // Snapshot the split's exercises once, up front. From here on the session
-        // works exclusively against this stable copy.
-        self.sessionExercises = split.exercises ?? []
+        // Snapshot the split's exercises once, up front, in the user's planned
+        // order. From here on the session works exclusively against this stable copy.
+        self.sessionExercises = split.orderedExercises
 
         if sessionExercises.count > 1 {
             self.isChoosingStartingExercise = true
@@ -446,8 +447,8 @@ extension SessionManager {
     /// Test-only wiring for the DEBUG logic harness: puts the manager into the same
     /// state `startSessionWithExercise` would produce, without the picker flow.
     ///
-    /// `startingAt` is resolved by identity, never by position: `split.exercises`
-    /// is unordered, so the caller cannot know which slot an exercise lands in.
+    /// `startingAt` is resolved by identity, never by position: the caller should
+    /// not have to know which slot an exercise ends up in.
     func configureForTesting(
         split: Split,
         session: WorkoutSession,
@@ -456,7 +457,7 @@ extension SessionManager {
     ) {
         self.currentSplit = split
         self.activeSession = session
-        self.sessionExercises = split.exercises ?? []
+        self.sessionExercises = split.orderedExercises
         self.currentExerciseIndex = exercise
             .flatMap { target in sessionExercises.firstIndex { $0.id == target.id } } ?? 0
         self.modelContext = context

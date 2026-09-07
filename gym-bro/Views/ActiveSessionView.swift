@@ -159,7 +159,13 @@ struct ActiveSessionView: View {
         .onAppear {
             updateInputDefaults()
         }
-        .onChange(of: sessionManager.currentExerciseIndex) {
+        // Keyed on the exercise identity rather than on `currentExerciseIndex`.
+        // The index starts at 0, and with an explicitly ordered split the chosen
+        // starting exercise is usually *already* at index 0 — an index-keyed
+        // onChange would then never fire, `onAppear` would have run while
+        // `currentExercise` was still nil, and the weight/reps fields would stay
+        // empty, making "Log Set" silently do nothing.
+        .onChange(of: sessionManager.currentExercise?.id) {
             updateInputDefaults()
         }
     }
