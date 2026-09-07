@@ -556,9 +556,10 @@ struct ActiveSessionView: View {
     // MARK: - Computed Properties
 
     private var exerciseProgressText: String? {
-        guard let split = sessionManager.currentSplit,
-              let exercises = split.exercises,
+        guard sessionManager.currentSplit != nil,
               let session = sessionManager.activeSession else { return nil }
+        let exercises = sessionManager.sessionExercises
+        guard !exercises.isEmpty else { return nil }
 
         let currentExerciseId = sessionManager.currentExercise?.id
         let completedExerciseIds = Set((session.sets ?? [])
@@ -695,7 +696,7 @@ struct NextExercisePickerView: View {
 
     var exercisesToShow: [Exercise] {
         if isStartingExercise {
-            return sessionManager.pendingSplit?.exercises ?? []
+            return sessionManager.sessionExercises
         } else {
             return sessionManager.remainingExercisesInSplit
         }

@@ -84,6 +84,9 @@ enum DebugLogicTests {
         testOutOfRangeSetTime_Suspicion5(context)
         testPersonalRecordRecompute_Suspicion6(context)
         testAddEditDeleteRoundTrip_FlowA(context)
+        testReplaceExerciseIsSessionScoped_R1(context)
+        testReplaceWithExerciseAlreadyInSplit_R2(context)
+        testNextExerciseAfterReplacement_R3(context)
 
         log("==== summary: \(passCount) passed, \(knownIssueCount) known-issue, \(failCount) failed ====")
         writeReport()
@@ -185,9 +188,7 @@ enum DebugLogicTests {
         }
 
         let sm = SessionManager()
-        sm.currentSplit = split
-        sm.activeSession = session
-        sm.currentExerciseIndex = 0
+        sm.configureForTesting(split: split, session: session, context: ctx)
 
         check("2.currentSetNumber == 4 after 3 logged sets", sm.currentSetNumber == 4,
               "value=\(sm.currentSetNumber)")
@@ -215,9 +216,7 @@ enum DebugLogicTests {
         context.insert(session)
 
         let manager = SessionManager()
-        manager.currentSplit = split
-        manager.activeSession = session
-        manager.currentExerciseIndex = 0
+        manager.configureForTesting(split: split, session: session, context: context)
 
         check("2b.Log Set remains primary before the final target set",
               !manager.hasReachedCurrentExerciseTarget,
@@ -472,6 +471,159 @@ enum DebugLogicTests {
         check("A.removeExercise -> all sets gone & skipped",
               (session.sets?.isEmpty ?? true) && session.skippedExerciseIds == [ex.id],
               "sets=\(session.sets?.count ?? 0), skipped=\(session.skippedExerciseIds ?? [])")
+    }
+
+    // MARK: - Replacement fixture
+
+    /// Split [A, C] (same category), category additionally contains B.
+    private struct ReplacementFixture {
+        let a: Exercise
+        let b: Exercise
+        let c: Exercise
+        let split: Split
+        let session: WorkoutSession
+        let manager: SessionManager
+    }
+
+    private static func makeReplacementFixture(_ ctx: ModelContext, tag: String) -> ReplacementFixture {
+        let category = ExerciseCategory(name: "\(tag)-Chest")
+        let a = Exercise(name: "\(tag)-A", targetWeight: 20, targetSets: 3, minReps: 8, maxReps: 12)
+        let b = Exercise(name: "\(tag)-B", targetWeight: 25, targetSets: 3, minReps: 8, maxReps: 12)
+        let c = Exercise(name: "\(tag)-C", targetWeight: 30, targetSets: 3, minReps: 8, maxReps: 12)
+        [a, b, c].forEach { $0.category = category }
+        category.exercises = [a, b, c]
+
+        let split = Split(name: "\(tag)-Split")
+        split.exercises = [a, c]
+
+        ctx.insert(category); ctx.insert(a); ctx.insert(b); ctx.insert(c); ctx.insert(split)
+
+        let session = WorkoutSession(startTime: Date(), split: split)
+        ctx.insert(session)
+        try? ctx.save()
+
+        let manager = SessionManager()
+        // Start on A. Resolved by identity: `split.exercises` has no stable order,
+        // so A is not guaranteed to sit at index 0 after the save above.
+        manager.configureForTesting(split: split, session: session, context: ctx, startingAt: a)
+
+        return ReplacementFixture(a: a, b: b, c: c, split: split, session: session, manager: manager)
+    }
+
+    // MARK: - R1: replacing is session-scoped and survives the save triggered by logging
+
+    private static func testReplaceExerciseIsSessionScoped_R1(_ context: ModelContext) {
+        let f = makeReplacementFixture(context, tag: "R1")
+        let m = f.manager
+
+        check("R1.starts on A", m.currentExercise?.id == f.a.id,
+              "current=\(m.currentExercise?.name ?? "nil")")
+        check("R1.B is offered as an alternative",
+              m.categoryAlternatives.contains { $0.id == f.b.id },
+              "alternatives=\(m.categoryAlternatives.map { $0.name })")
+
+        m.replaceCurrentExercise(with: f.b)
+        check("R1.currentExercise is B right after replacing", m.currentExercise?.id == f.b.id,
+              "current=\(m.currentExercise?.name ?? "nil")")
+
+        // Logging a set triggers context.save() — the point where the old
+        // index-into-split-relationship implementation jumped to another exercise.
+        m.logSet(weight: 25, reps: 10)
+
+        check("R1.currentExercise is still B after logging a set", m.currentExercise?.id == f.b.id,
+              "current=\(m.currentExercise?.name ?? "nil")")
+        check("R1.currentSetNumber == 2 after logging one set", m.currentSetNumber == 2,
+              "value=\(m.currentSetNumber)")
+
+        let loggedSets = f.session.sets ?? []
+        check("R1.exactly one set logged", loggedSets.count == 1, "count=\(loggedSets.count)")
+        check("R1.logged set references B", loggedSets.first?.exercise?.id == f.b.id,
+              "exercise=\(loggedSets.first?.exercise?.name ?? "nil")")
+        check("R1.B's history contains the set",
+              f.b.history?.contains(where: { $0.id == loggedSets.first?.id }) ?? false)
+        check("R1.A's history untouched", (f.a.history ?? []).isEmpty,
+              "count=\(f.a.history?.count ?? 0)")
+
+        // The persisted split must be completely untouched.
+        let splitExercises = f.split.exercises ?? []
+        check("R1.split still has 2 exercises", splitExercises.count == 2,
+              "count=\(splitExercises.count)")
+        check("R1.split still contains exactly A and C",
+              Set(splitExercises.map { $0.id }) == Set([f.a.id, f.c.id]),
+              "split=\(splitExercises.map { $0.name })")
+        check("R1.split does NOT contain B",
+              !splitExercises.contains { $0.id == f.b.id },
+              "split=\(splitExercises.map { $0.name })")
+        check("R1.B is not linked to the split", !(f.b.splits ?? []).contains { $0.id == f.split.id },
+              "splits=\(f.b.splits?.map { $0.name } ?? [])")
+    }
+
+    // MARK: - R2: replacing with an exercise that is already in the split
+
+    private static func testReplaceWithExerciseAlreadyInSplit_R2(_ context: ModelContext) {
+        let f = makeReplacementFixture(context, tag: "R2")
+        let m = f.manager
+
+        check("R2.C is NOT offered as an alternative (already in the session)",
+              !m.categoryAlternatives.contains { $0.id == f.c.id },
+              "alternatives=\(m.categoryAlternatives.map { $0.name })")
+        check("R2.A (current) is not offered either",
+              !m.categoryAlternatives.contains { $0.id == f.a.id },
+              "alternatives=\(m.categoryAlternatives.map { $0.name })")
+        check("R2.only B is offered",
+              m.categoryAlternatives.map { $0.id } == [f.b.id],
+              "alternatives=\(m.categoryAlternatives.map { $0.name })")
+
+        // Defense in depth: even if a stale picker asked for C, nothing may break.
+        m.replaceCurrentExercise(with: f.c)
+        check("R2.replacing with an already-planned exercise is a no-op",
+              m.currentExercise?.id == f.a.id,
+              "current=\(m.currentExercise?.name ?? "nil")")
+        check("R2.session list has no duplicates",
+              Set(m.sessionExercises.map { $0.id }).count == m.sessionExercises.count,
+              "session=\(m.sessionExercises.map { $0.name })")
+
+        m.logSet(weight: 20, reps: 10)
+        check("R2.currentExercise stable after logging", m.currentExercise?.id == f.a.id,
+              "current=\(m.currentExercise?.name ?? "nil")")
+        check("R2.currentSetNumber == 2", m.currentSetNumber == 2, "value=\(m.currentSetNumber)")
+
+        let splitExercises = f.split.exercises ?? []
+        check("R2.split unchanged ([A, C], count 2)",
+              splitExercises.count == 2 && Set(splitExercises.map { $0.id }) == Set([f.a.id, f.c.id]),
+              "split=\(splitExercises.map { $0.name })")
+    }
+
+    // MARK: - R3: advancing after a replacement goes to C, not A and not B again
+
+    private static func testNextExerciseAfterReplacement_R3(_ context: ModelContext) {
+        let f = makeReplacementFixture(context, tag: "R3")
+        let m = f.manager
+
+        m.replaceCurrentExercise(with: f.b)
+        m.logSet(weight: 25, reps: 10)
+
+        check("R3.remaining is exactly [C]",
+              m.remainingExercisesInSplit.map { $0.id } == [f.c.id],
+              "remaining=\(m.remainingExercisesInSplit.map { $0.name })")
+
+        let advanced = m.nextExercise()
+        check("R3.nextExercise() succeeded", advanced)
+        check("R3.no picker needed (only one candidate)", !m.isChoosingNextExercise)
+        check("R3.currentExercise is C", m.currentExercise?.id == f.c.id,
+              "current=\(m.currentExercise?.name ?? "nil")")
+        check("R3.currentExercise is not A", m.currentExercise?.id != f.a.id)
+        check("R3.currentExercise is not B again", m.currentExercise?.id != f.b.id)
+        check("R3.transition (exercise change), not a rest timer",
+              m.transitionToExercise?.id == f.c.id,
+              "transition=\(m.transitionToExercise?.name ?? "nil")")
+        check("R3.currentSetNumber resets to 1 on C", m.currentSetNumber == 1,
+              "value=\(m.currentSetNumber)")
+
+        let splitExercises = f.split.exercises ?? []
+        check("R3.split unchanged ([A, C], count 2)",
+              splitExercises.count == 2 && Set(splitExercises.map { $0.id }) == Set([f.a.id, f.c.id]),
+              "split=\(splitExercises.map { $0.name })")
     }
 }
 

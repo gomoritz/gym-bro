@@ -506,9 +506,10 @@ struct WorkoutTimelineView: View {
     }
 
     private func calculateWorkoutProgress() -> Double? {
-        guard let split = sessionManager.currentSplit,
-              let exercises = split.exercises,
-              !exercises.isEmpty else {
+        // Session-local list: reflects in-session exercise replacements and is
+        // immune to SwiftData reordering the split's relationship.
+        let exercises = sessionManager.sessionExercises
+        guard sessionManager.currentSplit != nil, !exercises.isEmpty else {
             return nil
         }
 
@@ -543,10 +544,10 @@ struct WorkoutTimelineView: View {
     private func getCompletedExercises() -> [Exercise]? {
         guard let session = sessionManager.activeSession,
               let sets = session.sets,
-              let split = sessionManager.currentSplit,
-              let exercises = split.exercises else {
+              sessionManager.currentSplit != nil else {
             return nil
         }
+        let exercises = sessionManager.sessionExercises
 
         let currentExerciseId = sessionManager.currentExercise?.id
         let completedIds = Set(sets.compactMap { $0.exercise?.id }.filter { $0 != currentExerciseId })

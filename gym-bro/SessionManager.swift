@@ -23,6 +23,21 @@ class SessionManager: Identifiable, Hashable {
 
     var currentSplit: Split?
     var pendingSplit: Split?
+
+    /// Session-local, stably ordered exercise list for the running workout.
+    ///
+    /// Snapshotted from `split.exercises` when the session starts. `split.exercises`
+    /// is a SwiftData many-to-many relationship with no ordering guarantee: it can be
+    /// re-materialized (and reordered) on any `context.save()`, so indexing into it is
+    /// unsafe for live session state. Everything in-session — current exercise,
+    /// remaining exercises, the next/starting/replacement pickers — resolves against
+    /// this array instead.
+    ///
+    /// `replaceCurrentExercise` mutates only this array; the persisted split is never
+    /// touched, so a replacement applies to today's workout only.
+    private(set) var sessionExercises: [Exercise] = []
+
+    /// Index into `sessionExercises` — NOT into `currentSplit.exercises`.
     var currentExerciseIndex: Int = 0
     var transitionToExercise: Exercise?
     var activeSession: WorkoutSession?
@@ -46,12 +61,15 @@ class SessionManager: Identifiable, Hashable {
     // MARK: - Computed Properties
 
     var currentExercise: Exercise? {
-        guard let split = currentSplit,
-              let exercises = split.exercises,
-              currentExerciseIndex < exercises.count else {
+        // `currentSplit` is only set once the session actually starts; without it
+        // `sessionExercises` is merely the pending snapshot taken by `startSession`
+        // (e.g. while the starting-exercise picker is up, or after it was cancelled).
+        guard currentSplit != nil,
+              currentExerciseIndex >= 0,
+              currentExerciseIndex < sessionExercises.count else {
             return nil
         }
-        return exercises[currentExerciseIndex]
+        return sessionExercises[currentExerciseIndex]
     }
 
     var currentSetNumber: Int {
@@ -96,14 +114,12 @@ class SessionManager: Identifiable, Hashable {
     }
 
     var remainingExercisesInSplit: [Exercise] {
-        guard let split = currentSplit,
-              let exercises = split.exercises,
-              let session = activeSession else {
+        guard let session = activeSession else {
             return []
         }
         let completedExerciseIds = Set((session.sets ?? []).compactMap { $0.exercise?.id })
         let currentExerciseId = currentExercise?.id
-        return exercises.filter { exercise in
+        return sessionExercises.filter { exercise in
             exercise.id != currentExerciseId && !completedExerciseIds.contains(exercise.id)
         }
     }
@@ -114,7 +130,11 @@ class SessionManager: Identifiable, Hashable {
               let exercises = category.exercises else {
             return []
         }
-        return exercises.filter { $0.id != exercise.id }
+        // Exclude everything already planned for this session (including the
+        // current exercise): replacing with an exercise that is still coming up
+        // would otherwise duplicate it in the session list.
+        let plannedIds = Set(sessionExercises.map { $0.id })
+        return exercises.filter { !plannedIds.contains($0.id) }
     }
 
     // MARK: - Session Management
@@ -129,8 +149,11 @@ class SessionManager: Identifiable, Hashable {
         self.pendingSplit = split
         self.currentLocation = location
         self.modelContext = context
+        // Snapshot the split's exercises once, up front. From here on the session
+        // works exclusively against this stable copy.
+        self.sessionExercises = split.exercises ?? []
 
-        if let exercises = split.exercises, exercises.count > 1 {
+        if sessionExercises.count > 1 {
             self.isChoosingStartingExercise = true
         } else {
             startSessionWithExercise(at: 0)
@@ -151,7 +174,7 @@ class SessionManager: Identifiable, Hashable {
         let exerciseName = currentExercise?.name
         let setNum = currentSetNumber
 
-        print("Starting session with \(split.exercises?.count ?? 0) exercises")
+        print("Starting session with \(sessionExercises.count) exercises")
 
         Task { @MainActor in
             if let name = exerciseName {
@@ -202,8 +225,7 @@ class SessionManager: Identifiable, Hashable {
     }
 
     func nextExercise() -> Bool {
-        guard let split = currentSplit,
-              split.exercises != nil else {
+        guard currentSplit != nil, !sessionExercises.isEmpty else {
             return false
         }
 
@@ -224,14 +246,20 @@ class SessionManager: Identifiable, Hashable {
         return false
     }
 
+    /// Swaps the current exercise for `replacement` **for this session only**.
+    ///
+    /// The persisted split is deliberately left untouched — the whole point of the
+    /// feature is "do an alternative today" without editing the plan. Sets logged
+    /// after the swap reference `replacement`, so its history/progression is correct.
     func replaceCurrentExercise(with replacement: Exercise) {
-        guard let split = currentSplit,
-              split.exercises != nil,
-              currentExerciseIndex < split.exercises!.count else {
+        guard currentExerciseIndex >= 0,
+              currentExerciseIndex < sessionExercises.count,
+              sessionExercises[currentExerciseIndex].id != replacement.id,
+              !sessionExercises.contains(where: { $0.id == replacement.id }) else {
             return
         }
 
-        split.exercises![currentExerciseIndex] = replacement
+        sessionExercises[currentExerciseIndex] = replacement
         isChoosingReplacement = false
 
         Task { @MainActor in
@@ -244,9 +272,7 @@ class SessionManager: Identifiable, Hashable {
     }
 
     func selectNextExercise(_ exercise: Exercise) {
-        guard let split = currentSplit ?? pendingSplit,
-              let exercises = split.exercises,
-              let index = exercises.firstIndex(where: { $0.id == exercise.id }) else {
+        guard let index = sessionExercises.firstIndex(where: { $0.id == exercise.id }) else {
             return
         }
 
@@ -276,6 +302,7 @@ class SessionManager: Identifiable, Hashable {
 
         activeSession = nil
         currentSplit = nil
+        sessionExercises = []
         currentExerciseIndex = 0
         transitionToExercise = nil
         currentLocation = nil
@@ -413,3 +440,26 @@ class SessionManager: Identifiable, Hashable {
         hasher.combine(id)
     }
 }
+
+#if DEBUG
+extension SessionManager {
+    /// Test-only wiring for the DEBUG logic harness: puts the manager into the same
+    /// state `startSessionWithExercise` would produce, without the picker flow.
+    ///
+    /// `startingAt` is resolved by identity, never by position: `split.exercises`
+    /// is unordered, so the caller cannot know which slot an exercise lands in.
+    func configureForTesting(
+        split: Split,
+        session: WorkoutSession,
+        context: ModelContext,
+        startingAt exercise: Exercise? = nil
+    ) {
+        self.currentSplit = split
+        self.activeSession = session
+        self.sessionExercises = split.exercises ?? []
+        self.currentExerciseIndex = exercise
+            .flatMap { target in sessionExercises.firstIndex { $0.id == target.id } } ?? 0
+        self.modelContext = context
+    }
+}
+#endif
