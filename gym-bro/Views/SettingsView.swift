@@ -5,10 +5,12 @@
 //  Created by Moritz Goessl on 13.01.26.
 //
 
+import SwiftData
 import SwiftUI
 
 struct SettingsView: View {
     @Environment(Settings.self) private var settings
+    @Environment(\.modelContext) private var modelContext
 
     var body: some View {
         @Bindable var settings = settings
@@ -69,6 +71,19 @@ struct SettingsView: View {
                     NavigationLink("Manage Locations") {
                         GymLocationListView()
                     }
+                }
+
+                Section {
+                    ShareLink(
+                        item: WorkoutExportFile(container: modelContext.container),
+                        preview: SharePreview(WorkoutExport.fileName)
+                    ) {
+                        Label("Export Workout Data", systemImage: "square.and.arrow.up")
+                    }
+                } header: {
+                    Text("Data")
+                } footer: {
+                    Text("Full workout history as JSON. A copy is also kept up to date automatically in iCloud Drive (GymBro folder).")
                 }
 
                 Section("Info") {

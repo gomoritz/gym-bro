@@ -60,6 +60,7 @@ struct GymBroApp: App {
                 .environment(settings)
                 .onAppear {
                     sessionManager.configure(settings: settings)
+                    WorkoutExport.scheduleExport(from: sharedModelContainer.mainContext)
                     Task { @MainActor in
                         WorkoutLiveActivityManager.shared.requestNotificationAuthorization()
                     }
@@ -91,6 +92,9 @@ struct GymBroApp: App {
                 Task { @MainActor in
                     sessionManager.acknowledgeTimerExpiry()
                 }
+            }
+            if newPhase == .background {
+                WorkoutExport.scheduleExport(from: sharedModelContainer.mainContext)
             }
         }
     }

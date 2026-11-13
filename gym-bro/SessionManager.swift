@@ -300,6 +300,7 @@ class SessionManager: Identifiable, Hashable {
         }
 
         WorkoutPersistence.endSession(session, split: currentSplit, in: context)
+        WorkoutExport.scheduleExport(from: context)
 
         activeSession = nil
         currentSplit = nil

@@ -91,6 +91,7 @@ enum DebugLogicTests {
         testLegacySplitWithoutStoredOrder_O2(context)
         testExercisesMissingFromOrderGoLast_O3(context)
         testStartSessionUsesSplitOrder_O4(context)
+        testWorkoutExportEncoder_E1(context)
 
         log("==== summary: \(passCount) passed, \(knownIssueCount) known-issue, \(failCount) failed ====")
         writeReport()
@@ -820,6 +821,72 @@ enum DebugLogicTests {
         check("O4.skipped IDs follow the planned order (A before B)",
               session.skippedExerciseIds == [a.id, b.id],
               "skipped=\(session.skippedExerciseIds?.count ?? -1) ids")
+    }
+
+    // MARK: - E1: JSON export encoder (structure, offset, minutes -> seconds, ordering)
+
+    private static func testWorkoutExportEncoder_E1(_ ctx: ModelContext) {
+        let berlin = TimeZone(identifier: "Europe/Berlin")!
+        let start = Date(timeIntervalSince1970: 1_768_471_200) // 2026-01-15T10:00:00Z (winter, +01:00)
+        let exportedAt = Date(timeIntervalSince1970: 1_783_850_400) // 2026-07-12T10:00:00Z (summer, +02:00)
+
+        let chest = ExerciseCategory(name: "Brust")
+        let bench = Exercise(name: "Bankdrücken")
+        bench.category = chest
+        let row = Exercise(name: "Rudern")
+        ctx.insert(chest); ctx.insert(bench); ctx.insert(row)
+
+        let done = WorkoutSession(startTime: start, endTime: start.addingTimeInterval(4020),
+                                  actualExerciseOrder: [row.id, bench.id], splitName: "Push", splitId: UUID())
+        let active = WorkoutSession(startTime: start.addingTimeInterval(86_400))
+        ctx.insert(done); ctx.insert(active)
+
+        // Inserted out of order on purpose: bench set 2 before set 1.
+        let bench2 = WorkoutSet(startTime: start.addingTimeInterval(600), weight: 62.5, reps: 6, exercise: bench, session: done)
+        let bench1 = WorkoutSet(startTime: start.addingTimeInterval(300), weight: 60, reps: 8, exercise: bench, session: done,
+                                restDuration: 135.4, restTimerUsed: true)
+        let rowSet = WorkoutSet(startTime: start.addingTimeInterval(100), duration: 3, exercise: row, session: done)
+        for set in [bench2, bench1, rowSet] { ctx.insert(set) }
+        done.sets = [bench2, bench1, rowSet]
+
+        guard let data = try? WorkoutExport.encode(sessions: [active, done], exportedAt: exportedAt, timeZone: berlin),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let workouts = root["workouts"] as? [[String: Any]], workouts.count == 2,
+              let exercises = workouts[0]["exercises"] as? [[String: Any]], exercises.count == 2,
+              let rowSets = exercises[0]["sets"] as? [[String: Any]],
+              let benchSets = exercises[1]["sets"] as? [[String: Any]], benchSets.count == 2,
+              let units = root["units"] as? [String: Any] else {
+            check("E1.export decodes into the expected shape", false); return
+        }
+
+        check("E1.export header", root["schemaVersion"] as? Int == 1 && root["timeZone"] as? String == "Europe/Berlin"
+              && units["weight"] as? String == "kg" && units["weightConvention"] as? String == "per_implement"
+              && units["duration"] as? String == "s" && units["restDuration"] as? String == "s")
+        check("E1.export exportedAt carries the summer offset", root["exportedAt"] as? String == "2026-07-12T12:00:00+02:00",
+              "\(root["exportedAt"] ?? "nil")")
+        check("E1.export startedAt/endedAt carry the winter offset",
+              workouts[0]["startedAt"] as? String == "2026-01-15T11:00:00+01:00"
+              && workouts[0]["endedAt"] as? String == "2026-01-15T12:07:00+01:00",
+              "\(workouts[0]["startedAt"] ?? "nil") / \(workouts[0]["endedAt"] ?? "nil")")
+        check("E1.export completed workout", workouts[0]["status"] as? String == "completed"
+              && workouts[0]["durationSeconds"] as? Int == 4020 && workouts[0]["splitName"] as? String == "Push")
+        check("E1.export workouts sorted by start, active session has null end",
+              workouts[1]["status"] as? String == "active" && workouts[1]["endedAt"] is NSNull
+              && workouts[1]["durationSeconds"] is NSNull)
+        check("E1.export exercises follow actualExerciseOrder",
+              exercises[0]["name"] as? String == "Rudern" && exercises[0]["order"] as? Int == 1
+              && exercises[1]["name"] as? String == "Bankdrücken" && exercises[1]["order"] as? Int == 2
+              && exercises[1]["category"] as? String == "Brust" && exercises[0]["category"] is NSNull)
+        check("E1.export duration minutes -> seconds", rowSets.first?["durationSeconds"] as? Int == 180,
+              "\(rowSets.first?["durationSeconds"] ?? "nil")")
+        check("E1.export sets sorted by startTime",
+              benchSets[0]["index"] as? Int == 1 && benchSets[0]["weightKg"] as? Double == 60
+              && benchSets[0]["loggedAt"] as? String == "2026-01-15T11:05:00+01:00"
+              && benchSets[1]["index"] as? Int == 2 && benchSets[1]["weightKg"] as? Double == 62.5)
+        check("E1.export set fields incl. explicit nulls",
+              benchSets[0]["reps"] as? Int == 8 && benchSets[0]["restAfterSeconds"] as? Int == 135
+              && benchSets[0]["restTimerUsed"] as? Bool == true && benchSets[0]["durationSeconds"] is NSNull
+              && benchSets[0]["rpe"] is NSNull && benchSets[0]["failure"] is NSNull)
     }
 }
 

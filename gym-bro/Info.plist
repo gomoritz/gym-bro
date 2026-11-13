@@ -6,6 +6,18 @@
 	<string>Gym Bro reads workout data to track your strength workout on Apple Watch.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>Gym Bro saves your strength workout to Apple Fitness.</string>
+	<key>NSUbiquitousContainers</key>
+	<dict>
+		<key>iCloud.me.goessl.gym-bro</key>
+		<dict>
+			<key>NSUbiquitousContainerIsDocumentScopePublic</key>
+			<true/>
+			<key>NSUbiquitousContainerName</key>
+			<string>GymBro</string>
+			<key>NSUbiquitousContainerSupportedFolderLevels</key>
+			<string>None</string>
+		</dict>
+	</dict>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIBackgroundModes</key>
