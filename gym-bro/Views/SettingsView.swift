@@ -67,6 +67,14 @@ struct SettingsView: View {
                     .padding(.vertical, Theme.Spacing.sm)
                 }
 
+                Section {
+                    Toggle("Study Flashcards During Rest", isOn: $settings.openFlashcardsOnRest)
+                } header: {
+                    Text("Study App")
+                } footer: {
+                    Text("Switches to the Studium app and starts a flashcard session whenever a rest timer starts. The timer keeps running in the Live Activity.")
+                }
+
                 Section("Locations") {
                     NavigationLink("Manage Locations") {
                         GymLocationListView()

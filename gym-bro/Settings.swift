@@ -22,8 +22,16 @@ class Settings {
         }
     }
 
+    /// Opens the study app's flashcard session (studium://sitzung) whenever a rest timer starts.
+    var openFlashcardsOnRest: Bool {
+        didSet {
+            UserDefaults.standard.set(openFlashcardsOnRest, forKey: "openFlashcardsOnRest")
+        }
+    }
+
     init() {
         self.defaultRestTimerDuration = UserDefaults.standard.object(forKey: "defaultRestTimerDuration") as? TimeInterval ?? Constants.Timer.defaultRestDuration
         self.defaultTransitionTimerDuration = UserDefaults.standard.object(forKey: "defaultTransitionTimerDuration") as? TimeInterval ?? Constants.Timer.defaultTransitionDuration
+        self.openFlashcardsOnRest = UserDefaults.standard.bool(forKey: "openFlashcardsOnRest")
     }
 }

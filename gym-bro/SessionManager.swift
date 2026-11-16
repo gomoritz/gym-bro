@@ -368,8 +368,21 @@ class SessionManager: Identifiable, Hashable {
                     currentSetNumber: currentSetNumber,
                     duration: duration
                 )
+                openFlashcardsIfEnabled()
             }
         }
+    }
+
+    /// Switches to the study app's flashcard session during rest, if enabled in Settings.
+    /// Only while GymBro is on screen, so a set logged on the Watch never pulls the phone away.
+    @MainActor
+    private func openFlashcardsIfEnabled() {
+        guard settings?.openFlashcardsOnRest == true,
+              UIApplication.shared.applicationState == .active
+        else {
+            return
+        }
+        UIApplication.shared.open(Constants.StudyApp.flashcardSessionURL)
     }
 
     private func stopTimer() {

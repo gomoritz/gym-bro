@@ -18,6 +18,11 @@ enum Constants {
         static let tickInterval: TimeInterval = 0.1
     }
 
+    enum StudyApp {
+        /// Flashcard session of the Studium app (me.goessl.studium)
+        static let flashcardSessionURL = URL(string: "studium://sitzung")!
+    }
+
     enum Transition {
         static let minReasonableTime: TimeInterval = 10
         static let maxReasonableTime: TimeInterval = 300
