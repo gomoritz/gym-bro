@@ -82,6 +82,11 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    NavigationLink {
+                        AssistanceMigrationView()
+                    } label: {
+                        Label("Convert Assisted Exercises", systemImage: "arrow.left.arrow.right")
+                    }
                     ShareLink(
                         item: WorkoutExportFile(container: modelContext.container),
                         preview: SharePreview(WorkoutExport.fileName)

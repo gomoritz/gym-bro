@@ -23,12 +23,14 @@ enum WorkoutExport {
     // MARK: - Encoding
 
     /// Encodes every workout session in the store, oldest first.
-    static func encode(context: ModelContext, exportedAt: Date = .now, timeZone: TimeZone = .current) throws -> Data {
+    static func encode(context: ModelContext, exportedAt: Date = .now, timeZone: TimeZone = .current,
+                       assistanceBackup: AssistanceMigration.Backup? = nil) throws -> Data {
         let sessions = try context.fetch(FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.startTime)]))
-        return try encode(sessions: sessions, exportedAt: exportedAt, timeZone: timeZone)
+        return try encode(sessions: sessions, exportedAt: exportedAt, timeZone: timeZone, assistanceBackup: assistanceBackup)
     }
 
-    static func encode(sessions: [WorkoutSession], exportedAt: Date, timeZone: TimeZone) throws -> Data {
+    static func encode(sessions: [WorkoutSession], exportedAt: Date, timeZone: TimeZone,
+                       assistanceBackup: AssistanceMigration.Backup? = nil) throws -> Data {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         formatter.timeZone = timeZone
@@ -39,6 +41,7 @@ enum WorkoutExport {
             exportedAt: iso(exportedAt),
             timeZone: timeZone.identifier,
             units: Units(),
+            assistanceBackup: assistanceBackup,
             workouts: sessions.sorted { $0.startTime < $1.startTime }.map { workout(from: $0, iso: iso) }
         )
 
@@ -214,6 +217,7 @@ private struct ExportFile: Encodable {
     let exportedAt: String
     let timeZone: String
     let units: Units
+    let assistanceBackup: AssistanceMigration.Backup?
     let workouts: [Workout]
 }
 

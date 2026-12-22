@@ -17,6 +17,7 @@ class Exercise: Identifiable {
     var archivedAt: Date?
     var weightIncrement: Double?
     var isAssisted: Bool = false
+    var assistanceMigrationID: UUID?
 
     var targetWeight: Double?
     var targetSets: Int?

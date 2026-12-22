@@ -93,6 +93,7 @@ enum DebugLogicTests {
         testStartSessionUsesSplitOrder_O4(context)
         testWorkoutExportEncoder_E1(context)
         testTrainingFeatures(context)
+        testAssistanceMigration(context)
 
         log("==== summary: \(passCount) passed, \(knownIssueCount) known-issue, \(failCount) failed ====")
         writeReport()
@@ -819,6 +820,68 @@ enum DebugLogicTests {
         check("O4.skipped IDs follow the planned order (A before B)",
               session.skippedExerciseIds == [a.id, b.id],
               "skipped=\(session.skippedExerciseIds?.count ?? -1) ids")
+    }
+
+    private static func testAssistanceMigration(_ context: ModelContext) {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let migration = AssistanceMigration(directory: directory)
+        let dips = Exercise(name: "Assisted Dips", targetWeight: 36)
+        let pulls = Exercise(name: " ASSISTED Pull‑Ups ", targetWeight: 38.5)
+        let manual = Exercise(name: "Assisted Pull Ups", targetWeight: 25)
+        manual.isAssisted = true
+        let unrelated = Exercise(name: "Unassisted Dips", targetWeight: 30)
+        let exercises = [dips, pulls, manual, unrelated]
+        for exercise in exercises { context.insert(exercise) }
+        let gym = GymLocation(name: "Migration Gym")
+        context.insert(gym)
+        let profile = ExerciseLocationProfile(targetWeight: 31.5, previousWeight: 27, exercise: dips, location: gym)
+        profile.weightIncrement = 4.5
+        context.insert(profile)
+        let session = WorkoutSession(startTime: day(-1), endTime: day(0))
+        context.insert(session)
+        let set = WorkoutSet(weight: 27, reps: 8, exercise: dips, session: session)
+        let empty = WorkoutSet(exercise: dips, session: session)
+        let pullSet = WorkoutSet(weight: 31.5, reps: 10, exercise: pulls, session: session)
+        for item in [set, empty, pullSet] { context.insert(item) }
+
+        do {
+            try context.save()
+            let preview = try AssistanceMigration.preview(exercises)
+            check("Migration previews only legacy exercises", preview.count == 2 && !dips.isAssisted && set.weight == 27)
+            dips.targetWeight = 61
+            let stale = try? migration.convert(preview, in: context)
+            check("Migration rejects stale preview", stale == nil && !dips.isAssisted)
+            let invalid = try AssistanceMigration.preview(exercises)
+            check("Migration rejects invalid target", (try? migration.convert(invalid, in: context)) == nil && set.weight == 27)
+            dips.targetWeight = 36
+            try Data().write(to: directory)
+            check("Migration requires writable backup", (try? migration.convert(preview, in: context)) == nil && !dips.isAssisted && set.weight == 27)
+            try FileManager.default.removeItem(at: directory)
+
+            let id = try migration.convert(preview, in: context)
+            let data = try Data(contentsOf: migration.file(for: id))
+            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let workouts = json?["workouts"] as? [[String: Any]]
+            check("Migration backs up history and targets", workouts?.contains { $0["id"] as? String == session.id.uuidString } == true && json?["assistanceBackup"] != nil)
+            check("Migration converts weighted sets only", set.weight == 33 && set.reps == 8 && pullSet.weight == 28.5 && empty.weight == nil)
+            check("Migration converts targets and enables assistance", dips.targetWeight == 24 && pulls.targetWeight == 21.5 && dips.isAssisted && pulls.isAssisted)
+            check("Migration preserves increments", profile.targetWeight == 28.5 && profile.previousWeight == 33 && profile.weightIncrement == 4.5)
+            check("Migration skips other exercises", manual.targetWeight == 25 && manual.assistanceMigrationID == nil && unrelated.targetWeight == 30 && !unrelated.isAssisted)
+            dips.isAssisted = false
+            check("Migration receipt prevents double conversion", AssistanceMigration.candidates(exercises).isEmpty && (try? migration.convert(preview, in: context)) == nil)
+            dips.isAssisted = true
+            let newer = WorkoutSet(weight: 20, exercise: pulls, session: session)
+            context.insert(newer)
+            check("Undo protects new sets across the batch", (try? migration.undo(id, in: context)) == nil && set.weight == 33 && newer.weight == 20)
+            context.delete(newer)
+            try context.save()
+            try AssistanceMigration(directory: directory).undo(id, in: context)
+            let restored = try AssistanceMigration.preview(exercises)
+            check("Undo restores all originals from disk", restored == preview && !pulls.isAssisted && !dips.isAssisted && profile.previousWeight == 27)
+        } catch {
+            check("Migration round trip", false, error.localizedDescription)
+        }
     }
 
     private static func testTrainingFeatures(_ ctx: ModelContext) {
