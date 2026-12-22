@@ -94,6 +94,8 @@ enum WorkoutExport {
             startedAt: iso(session.startTime),
             endedAt: session.endTime.map(iso),
             durationSeconds: session.endTime.map { Int($0.timeIntervalSince(session.startTime).rounded()) },
+            cardsReviewed: session.cardsReviewed,
+            isReturn: session.isReturn,
             status: session.endTime == nil ? "active" : "completed",
             splitName: session.splitName,
             splitId: session.splitId?.uuidString,
@@ -110,13 +112,14 @@ enum WorkoutExport {
 
     /// Debounced: rapid triggers (end of workout + backgrounding) collapse into
     /// one write. Never throws; failures are only logged.
-    static func scheduleExport(from context: ModelContext) {
+    static func scheduleExport(from context: ModelContext, backup: Bool = false) {
         #if DEBUG
         // Test launches run against seeded / in-memory data that must never
         // overwrite the real export.
         if DebugTestFlags.runLogicTests || DebugTestFlags.seedTestData || DebugTestFlags.resetStore { return }
         #endif
 
+        if backup { saveVersion(from: context) }
         pendingExport?.cancel()
         pendingExport = Task { @MainActor in
             try? await Task.sleep(for: .seconds(1))
@@ -136,20 +139,45 @@ enum WorkoutExport {
         }
     }
 
-    private nonisolated static func writeToICloud(_ data: Data) {
+    // Capture before the destructive edit. Debouncing the live export must never
+    // cancel an older version or replace it with a post-edit snapshot.
+    static func saveVersion(from context: ModelContext) {
+        #if DEBUG
+        if DebugTestFlags.runLogicTests || DebugTestFlags.seedTestData || DebugTestFlags.resetStore { return }
+        #endif
+        do {
+            guard try context.fetchCount(FetchDescriptor<WorkoutSession>()) > 0 else { return }
+            let data = try encode(context: context)
+            let stamp = Date.now.ISO8601Format().replacingOccurrences(of: ":", with: "-")
+            let name = "gymbro-\(stamp)-\(UUID().uuidString.prefix(8)).json"
+            Task.detached(priority: .utility) {
+                writeToICloud(data, version: name)
+            }
+        } catch {
+            logger.error("Backup failed: \(error.localizedDescription)")
+        }
+    }
+
+    private nonisolated static func writeToICloud(_ data: Data, version: String? = nil) {
         // Must run off the main thread: resolving the container can block.
         guard let container = FileManager.default.url(forUbiquityContainerIdentifier: ubiquityContainerIdentifier) else {
             logger.error("Export skipped: iCloud container unavailable")
             return
         }
-        let directory = container.appendingPathComponent("Documents", isDirectory: true)
-        let url = directory.appendingPathComponent(fileName)
+        let documents = container.appendingPathComponent("Documents", isDirectory: true)
+        let directory = version == nil ? documents : documents.appendingPathComponent("Backups", isDirectory: true)
+        let url = directory.appendingPathComponent(version ?? fileName)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            logger.error("Backup folder unavailable: \(error.localizedDescription)")
+            return
+        }
 
         var coordinationError: NSError?
         var writeError: Error?
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { target in
             do {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 try data.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             } catch {
                 writeError = error
@@ -203,6 +231,8 @@ private struct Workout: Encodable {
     let startedAt: String
     let endedAt: String?
     let durationSeconds: Int?
+    let cardsReviewed: Int
+    let isReturn: Bool
     let status: String
     let splitName: String?
     let splitId: String?
@@ -212,7 +242,7 @@ private struct Workout: Encodable {
     let exercises: [WorkoutExercise]
 
     enum CodingKeys: String, CodingKey {
-        case id, startedAt, endedAt, durationSeconds, status, splitName, splitId, location, locationId, skippedExerciseIds, exercises
+        case id, startedAt, endedAt, durationSeconds, cardsReviewed, isReturn, status, splitName, splitId, location, locationId, skippedExerciseIds, exercises
     }
 
     func encode(to encoder: Encoder) throws {
@@ -221,6 +251,8 @@ private struct Workout: Encodable {
         try c.encode(startedAt, forKey: .startedAt)
         try c.encode(endedAt, forKey: .endedAt)
         try c.encode(durationSeconds, forKey: .durationSeconds)
+        try c.encode(cardsReviewed, forKey: .cardsReviewed)
+        try c.encode(isReturn, forKey: .isReturn)
         try c.encode(status, forKey: .status)
         try c.encode(splitName, forKey: .splitName)
         try c.encode(splitId, forKey: .splitId)

@@ -13,6 +13,8 @@ class Split: Identifiable {
     var id: UUID = UUID()
 
     var name: String = ""
+    var priorityExerciseIDs: [UUID]?
+    var optionalExerciseIDs: [UUID]?
 
     /// The user-defined order of `exercises`, stored explicitly as exercise IDs.
     ///
@@ -55,6 +57,11 @@ class Split: Identifiable {
     /// - Splits with no stored order at all (pre-`exerciseOrder` data) fall back to
     ///   that same deterministic order instead of the store's arbitrary one.
     var orderedExercises: [Exercise] {
+        storedExercises.filter { $0.archivedAt == nil }
+    }
+
+    // Archived members keep their positions even if the visible list is edited.
+    private var storedExercises: [Exercise] {
         let all = exercises ?? []
 
         var byID: [UUID: Exercise] = [:]
@@ -102,7 +109,7 @@ class Split: Identifiable {
         // Normalise first: a legacy split without a stored order gets its implicit
         // fallback order pinned down before we append, so adding one exercise does
         // not silently reshuffle the rest.
-        var order = orderedExercises.map(\.id)
+        var order = storedExercises.map(\.id)
 
         if exercises == nil { exercises = [] }
         exercises?.append(exercise)
@@ -113,17 +120,22 @@ class Split: Identifiable {
 
     /// Removes `exercise` from the split and from the stored order.
     func removeExercise(_ exercise: Exercise) {
-        var order = orderedExercises.map(\.id)
+        var order = storedExercises.map(\.id)
         order.removeAll { $0 == exercise.id }
 
         exercises?.removeAll { $0.id == exercise.id }
         exerciseOrder = order
+        priorityExerciseIDs?.removeAll { $0 == exercise.id }
+        optionalExerciseIDs?.removeAll { $0 == exercise.id }
     }
 
     /// Persists `ordered` as the new planned order. The relationship itself is left
     /// alone — only `exerciseOrder` decides what the user sees.
     func reorderExercises(_ ordered: [Exercise]) {
-        exerciseOrder = ordered.map(\.id)
+        var visible = ordered.makeIterator()
+        exerciseOrder = storedExercises.map { exercise in
+            exercise.archivedAt == nil ? (visible.next()?.id ?? exercise.id) : exercise.id
+        }
     }
 
     func containsExercise(_ exercise: Exercise) -> Bool {

@@ -54,10 +54,10 @@ final class WorkoutEditingUITests: XCTestCase {
 
     private func startUpperBodyWorkout(_ app: XCUIApplication, startingExercise: String) {
         app.tabBars.buttons["Splits"].tap()
-        let split = app.staticTexts["Upper Body"].firstMatch
+        let split = app.buttons["split_Upper Body"]
         XCTAssertTrue(split.waitForExistence(timeout: 15), "Upper Body split missing")
         split.tap()
-        let start = app.buttons["Start Workout"]
+        let start = app.buttons["startSplit"]
         XCTAssertTrue(start.waitForExistence(timeout: 10), "Start Workout button missing")
         start.tap()
         // 4-exercise split -> starting-exercise picker.
@@ -106,6 +106,40 @@ final class WorkoutEditingUITests: XCTestCase {
         shot.name = name
         shot.lifetime = .keepAlways
         add(shot)
+    }
+
+    func testTodayQuickLogAndSummary() {
+        let app = launchSeeded()
+        app.buttons["startSuggested"].tap()
+        XCTAssertTrue(app.staticTexts["Today's reps"].waitForExistence(timeout: 8))
+        app.buttons["Log Set"].tap()
+        let resume = app.buttons["Continue Workout"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 8))
+        resume.tap()
+        let quick = app.buttons["quickReps11"]
+        XCTAssertTrue(quick.waitForExistence(timeout: 8))
+        quick.tap()
+        XCTAssertTrue(resume.waitForExistence(timeout: 8))
+        resume.tap()
+        XCTAssertTrue(button(app, containing: "30.0 kg x 11").waitForExistence(timeout: 8))
+        app.buttons["End Workout"].tap()
+        app.alerts.buttons["End"].tap()
+        XCTAssertTrue(app.staticTexts["Workout complete"].waitForExistence(timeout: 8))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.buttons["startSuggested"].waitForExistence(timeout: 8))
+    }
+
+    func testComebackPlan() {
+        let app = launchSeeded()
+        app.buttons["planSuggested"].tap()
+        app.switches["Comeback workout"].switches.firstMatch.tap()
+        let fewer = app.switches["One fewer set per exercise"]
+        XCTAssertTrue(fewer.waitForExistence(timeout: 5))
+        fewer.switches.firstMatch.tap()
+        app.navigationBars.buttons["Start"].tap()
+        XCTAssertTrue(app.staticTexts["Return goal"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Set 1 of 3"].exists)
+        XCTAssertFalse(app.staticTexts["Time to level up"].exists)
     }
 
     // MARK: - A1: History edit-mode controls

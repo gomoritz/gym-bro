@@ -1,5 +1,12 @@
 import Foundation
 
+enum QuickReps {
+    nonisolated static func options(after reps: Int) -> [Int] {
+        let start = min(97, max(1, reps - 2))
+        return Array(start..<(start + 4))
+    }
+}
+
 enum WatchTimerKind: String, Codable, Sendable {
     case rest
     case transition
@@ -13,6 +20,8 @@ struct WatchExerciseSnapshot: Codable, Identifiable, Equatable, Sendable {
     let minReps: Int?
     let maxReps: Int?
     let notes: String?
+    var increment: Double? = nil
+    var assisted: Bool? = nil
 }
 
 struct WatchWorkoutSnapshot: Codable, Equatable, Sendable {
@@ -27,7 +36,7 @@ struct WatchWorkoutSnapshot: Codable, Equatable, Sendable {
     let timerKind: WatchTimerKind?
     let timerEndDate: Date?
     let timerDuration: TimeInterval?
-    let timerExpired: Bool
+    var timerExpired: Bool
     let isWorkoutActive: Bool
 
     static let idle = WatchWorkoutSnapshot(

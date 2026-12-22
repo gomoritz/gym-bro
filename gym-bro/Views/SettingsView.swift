@@ -72,7 +72,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Study App")
                 } footer: {
-                    Text("Switches to the Studium app and starts a flashcard session whenever a rest timer starts. The timer keeps running in the Live Activity.")
+                    Text("Switches to the Studium app and starts a flashcard session whenever a rest timer starts. The last 10 seconds are reserved for returning to your workout. Reviewed cards appear in your summary.")
                 }
 
                 Section("Locations") {
@@ -91,7 +91,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Data")
                 } footer: {
-                    Text("Full workout history as JSON. A copy is also kept up to date automatically in iCloud Drive (GymBro folder).")
+                    Text("Full workout history as JSON. iCloud Drive → GymBro → Backups keeps dated versions after workouts and before deleting history.")
                 }
 
                 Section("Info") {

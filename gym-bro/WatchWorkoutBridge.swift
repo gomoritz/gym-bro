@@ -24,6 +24,9 @@ final class WatchWorkoutBridge: NSObject {
     }
 
     func startCompanionWorkout() {
+        #if DEBUG
+        if DebugTestFlags.seedTestData || DebugTestFlags.runLogicTests { return }
+        #endif
         publishCurrentState()
 
         guard HKHealthStore.isHealthDataAvailable() else { return }
@@ -97,7 +100,7 @@ final class WatchWorkoutBridge: NSObject {
             remainingExercises: manager.remainingExercisesInSplit.map { snapshot(for: $0, manager: manager) },
             currentSetNumber: manager.currentSetNumber,
             suggestedWeight: lastSet?.weight ?? currentExercise.effectiveTargetWeight(for: manager.currentLocation),
-            suggestedReps: lastSet?.reps ?? currentExercise.minReps,
+            suggestedReps: lastSet?.reps ?? (session.isReturn ? currentExercise.minReps : currentExercise.maxReps),
             timerKind: timerKind,
             timerEndDate: manager.timerEndDate,
             timerDuration: timerKind == nil ? nil : manager.restTimerDuration,
@@ -111,10 +114,12 @@ final class WatchWorkoutBridge: NSObject {
             id: exercise.id,
             name: exercise.name,
             targetWeight: exercise.effectiveTargetWeight(for: manager.currentLocation),
-            targetSets: exercise.targetSets,
+            targetSets: manager.activeSession?.targetSets(for: exercise),
             minReps: exercise.minReps,
             maxReps: exercise.maxReps,
-            notes: exercise.effectiveNotes(for: manager.currentLocation)
+            notes: exercise.effectiveNotes(for: manager.currentLocation),
+            increment: exercise.increment(at: manager.currentLocation),
+            assisted: exercise.isAssisted
         )
     }
 
@@ -123,6 +128,7 @@ final class WatchWorkoutBridge: NSObject {
 
         switch command {
         case let .logSet(weight, reps):
+            guard manager.isSessionActive, !manager.isRestTimerActive, weight > 0, weight.isFinite, reps > 0 else { return }
             manager.logSet(weight: weight, reps: reps)
             manager.startTimer()
         case let .selectExercise(id):

@@ -10,6 +10,7 @@ import SwiftData
 class ExerciseLocationProfile: Identifiable {
     var id: UUID = UUID()
     var targetWeight: Double?
+    var weightIncrement: Double?
     var notes: String?
     var lastWeightIncrease: Date?
     var previousWeight: Double?

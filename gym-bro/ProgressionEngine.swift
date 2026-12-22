@@ -42,6 +42,7 @@ struct ProgressionBasis {
     let bestRecentE1RM: Double
     let sessionsConsidered: Int
     let mostRecentSessionDate: Date?
+    var assisted = false
 }
 
 struct ProgressionSuggestion {
@@ -87,7 +88,7 @@ enum ProgressionEngine {
         let baseUsable = history.filter { set in
             guard let w = set.weight, w > 0,
                   let r = set.reps, r > 0,
-                  set.session != nil
+                  set.session?.endTime != nil
             else { return false }
             return true
         }
@@ -136,10 +137,11 @@ enum ProgressionEngine {
                 let firstSets = orderedSets.prefix(targetSets)
                 let allAtMax = firstSets.allSatisfy { set in
                     guard let r = set.reps, let w = set.weight else { return false }
-                    return r >= maxReps && w >= target - 0.01
+                    return r >= maxReps && (exercise.isAssisted ? w <= target + 0.01 : w >= target - 0.01)
                 }
                 if allAtMax {
-                    let repWeight = firstSets.compactMap { $0.weight }.min() ?? target
+                    let loads = firstSets.compactMap(\.weight)
+                    let repWeight = (exercise.isAssisted ? loads.max() : loads.min()) ?? target
                     triggers.append(.repMaxReached(
                         sessionDate: lastSession.date,
                         completedSets: targetSets,
@@ -152,7 +154,7 @@ enum ProgressionEngine {
         }
 
         // Trigger B: recent best e1RM has pulled clear of what the current target implies.
-        if bestRecentE1RM >= impliedE1RM * (1 + Constants.Progression.e1rmMarginRatio) {
+        if !exercise.isAssisted && bestRecentE1RM >= impliedE1RM * (1 + Constants.Progression.e1rmMarginRatio) {
             triggers.append(.e1rmTrend(
                 bestRecentE1RM: bestRecentE1RM,
                 impliedE1RM: impliedE1RM,
@@ -173,6 +175,18 @@ enum ProgressionEngine {
             )
         }
 
+        let increment = exercise.increment(at: location)
+        if exercise.isAssisted {
+            suggestedWeight = target - (increment ?? Constants.Progression.weightStep)
+            if suggestedWeight <= 0 {
+                triggers.removeAll()
+                suggestedWeight = target
+            }
+        } else if let increment {
+            // Anchor to the current pin, including stacks with an offset.
+            suggestedWeight = target + increment
+        }
+
         let basis = ProgressionBasis(
             gymScoped: location != nil,
             locationName: location?.name,
@@ -180,7 +194,8 @@ enum ProgressionEngine {
             impliedE1RM: impliedE1RM,
             bestRecentE1RM: bestRecentE1RM,
             sessionsConsidered: sessionsConsidered,
-            mostRecentSessionDate: sessions.last?.date
+            mostRecentSessionDate: sessions.last?.date,
+            assisted: exercise.isAssisted
         )
 
         return ProgressionSuggestion(triggers: triggers, suggestedWeight: suggestedWeight, basis: basis)

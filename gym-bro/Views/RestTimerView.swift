@@ -137,13 +137,13 @@ struct RestTimerView: View {
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
 
-            if let target = exercise.targetString(for: sessionManager.currentLocation) {
+            if let target = sessionManager.activeSession?.targetDescription(for: exercise) {
                 Text(target)
                     .font(.headline)
                     .foregroundStyle(.white.opacity(0.9))
             }
 
-            if let notes = exercise.notes {
+            if let notes = exercise.effectiveNotes(for: sessionManager.currentLocation) {
                 Text(notes)
                     .font(.body)
                     .foregroundStyle(.white.opacity(0.8))
@@ -162,14 +162,14 @@ struct RestTimerView: View {
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
 
-            if let targetSets = exercise.targetSets {
-                Text("Next set \(sessionManager.currentSetNumber)/\(targetSets)")
+            if let targetSets = sessionManager.currentTargetSets {
+                Text(sessionManager.currentSetNumber > targetSets ? "Target sets complete" : "Next set \(sessionManager.currentSetNumber)/\(targetSets)")
                     .font(.headline)
                     .foregroundStyle(.white.opacity(0.9))
                     .contentTransition(.numericText())
             }
 
-            if let target = exercise.targetString(for: sessionManager.currentLocation) {
+            if let target = sessionManager.activeSession?.targetDescription(for: exercise) {
                 Text(target)
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.8))

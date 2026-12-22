@@ -41,9 +41,16 @@ struct ActiveSessionView: View {
                     exerciseHeader
 
                     if let exercise = sessionManager.currentExercise {
-                        increaseReminderBanner
-
-                        progressionSuggestionBanner
+                        if let session = sessionManager.activeSession {
+                            if !session.isReturn {
+                                increaseReminderBanner
+                                progressionSuggestionBanner
+                            }
+                            if let value = Double(weight), let count = sessionManager.currentTargetSets,
+                               let goal = RepGoal.make(for: exercise, session: session, weight: value, count: count) {
+                                RepGoalView(goal: goal, comeback: session.isReturn)
+                            }
+                        }
 
                         setHistorySection
 
@@ -55,7 +62,7 @@ struct ActiveSessionView: View {
                     }
                 }
                 .padding()
-                .padding(.bottom, 200)
+                .padding(.bottom, 280)
             }
             .scrollDismissesKeyboard(.interactively)
 
@@ -79,7 +86,7 @@ struct ActiveSessionView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 if let exercise = sessionManager.currentExercise {
-                    NavigationLink(destination: ExerciseStatsDetailView(exercise: exercise, location: sessionManager.currentLocation)) {
+                    NavigationLink(destination: ExerciseStatsDetailView(exercise: exercise, location: sessionManager.currentLocation, pauseSuggestions: sessionManager.activeSession?.isReturn == true)) {
                         Image(systemName: "chart.xyaxis.line")
                             .foregroundStyle(.blue)
                     }
@@ -97,7 +104,6 @@ struct ActiveSessionView: View {
             Button("Cancel", role: .cancel) {}
             Button("End", role: .destructive) {
                 sessionManager.endSession()
-                dismiss()
             }
         } message: {
             Text("Are you sure you want to end this workout session?")
@@ -113,7 +119,12 @@ struct ActiveSessionView: View {
         .sheet(isPresented: $sessionManager.isChoosingNextExercise) {
             NextExercisePickerView(sessionManager: sessionManager)
         }
-        .sheet(isPresented: $sessionManager.isChoosingStartingExercise) {
+        .sheet(isPresented: $sessionManager.isChoosingStartingExercise, onDismiss: {
+            if !sessionManager.isSessionActive {
+                sessionManager.cancelStart()
+                dismiss()
+            }
+        }) {
             NextExercisePickerView(sessionManager: sessionManager, isStartingExercise: true)
         }
         .sheet(isPresented: $showReplacementPicker, onDismiss: {
@@ -165,6 +176,9 @@ struct ActiveSessionView: View {
         // onChange would then never fire, `onAppear` would have run while
         // `currentExercise` was still nil, and the weight/reps fields would stay
         // empty, making "Log Set" silently do nothing.
+        .onChange(of: sessionManager.currentSetNumber) {
+            updateInputDefaults()
+        }
         .onChange(of: sessionManager.currentExercise?.id) {
             updateInputDefaults()
         }
@@ -176,6 +190,15 @@ struct ActiveSessionView: View {
         VStack(spacing: Theme.Spacing.md) {
             if let exercise = sessionManager.currentExercise {
                 VStack(spacing: Theme.Spacing.sm) {
+                    if let session = sessionManager.activeSession {
+                        HStack(spacing: 12) {
+                            if session.isReturn { Label("Comeback", systemImage: "arrow.uturn.backward") }
+                            if let deadline = session.finishBy {
+                                Label("Finish by \(deadline.formatted(date: .omitted, time: .shortened))", systemImage: "clock")
+                            }
+                        }
+                        .font(.subheadline.bold()).foregroundStyle(.blue)
+                    }
                     Text(exercise.name)
                         .font(.system(.largeTitle, design: .rounded, weight: .bold))
                         .multilineTextAlignment(.center)
@@ -194,13 +217,23 @@ struct ActiveSessionView: View {
                                 .font(.subheadline)
                         }
 
-                        if !sessionManager.categoryAlternatives.isEmpty && isFirstSet {
+                        if sessionManager.categoryAlternatives.count > 1 && isFirstSet {
                             Button {
                                 showReplacementPicker = true
                             } label: {
                                 Label("Replace", systemImage: "arrow.triangle.2.circlepath")
                                     .font(.subheadline)
                             }
+                        }
+                    }
+
+                    if isFirstSet, sessionManager.categoryAlternatives.count == 1,
+                       let replacement = sessionManager.categoryAlternatives.first {
+                        Button {
+                            sessionManager.replaceCurrentExercise(with: replacement)
+                        } label: {
+                            Label("Swap for \(replacement.name)", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.subheadline)
                         }
                     }
 
@@ -217,8 +250,8 @@ struct ActiveSessionView: View {
                 if exercise.hasTarget {
                     HStack(spacing: Theme.Spacing.lg) {
                         Label {
-                            if let targetSets = exercise.targetSets {
-                                Text("Set \(sessionManager.currentSetNumber) of \(targetSets)")
+                            if let targetSets = sessionManager.currentTargetSets {
+                                Text(sessionManager.currentSetNumber > targetSets ? "\(sessionManager.currentSetNumber - 1) sets logged" : "Set \(sessionManager.currentSetNumber) of \(targetSets)")
                                     .font(.system(.title3, design: .rounded, weight: .semibold))
                                     .contentTransition(.numericText())
                             } else {
@@ -259,7 +292,7 @@ struct ActiveSessionView: View {
 
     @ViewBuilder
     private var increaseReminderBanner: some View {
-        if !reminderDismissed,
+        if !reminderDismissed, isFirstSet,
            let exercise = sessionManager.currentExercise,
            let location = sessionManager.currentLocation,
            let profile = exercise.profile(for: location),
@@ -283,7 +316,7 @@ struct ActiveSessionView: View {
                         .font(.title3)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Weight increased at \(sourceLocation.name)")
+                        Text("Progress at \(sourceLocation.name)")
                             .font(.subheadline)
                             .fontWeight(.semibold)
 
@@ -344,7 +377,7 @@ struct ActiveSessionView: View {
     @ViewBuilder
     private var progressionSuggestionBanner: some View {
         if let exercise = sessionManager.currentExercise,
-           exercise.hasTarget,
+           exercise.hasTarget, isFirstSet,
            let suggestion = ProgressionEngine.evaluate(exercise: exercise, at: sessionManager.currentLocation),
            suggestion.suggestsIncrease
         {
@@ -421,7 +454,7 @@ struct ActiveSessionView: View {
     private var weightRepsInputs: some View {
         VStack(spacing: Theme.Spacing.lg) {
             inputField(
-                label: "Weight (kg)",
+                label: sessionManager.currentExercise?.isAssisted == true ? "Assistance (kg)" : "Weight (kg)",
                 text: $weight,
                 field: .weight,
                 keyboardType: .decimalPad
@@ -474,6 +507,29 @@ struct ActiveSessionView: View {
         VStack(spacing: Theme.Spacing.md) {
             if let exercise = sessionManager.currentExercise {
                 if exercise.hasTarget {
+                    if let previous = sessionManager.lastSetForCurrentExercise?.reps,
+                       let value = Double(weight), value > 0, value.isFinite {
+                        VStack(spacing: 4) {
+                            Text("Log reps · \(ProgressionEngine.formatWeight(value))")
+                                .font(.caption).foregroundStyle(.secondary)
+                            HStack {
+                                ForEach(QuickReps.options(after: previous), id: \.self) { option in
+                                    Button {
+                                        guard !sessionManager.isRestTimerActive else { return }
+                                        focusedField = nil
+                                        reps = "\(option)"
+                                        finishSet()
+                                    } label: {
+                                        Text("\(option)").font(.title3.bold()).monospacedDigit()
+                                            .frame(maxWidth: .infinity, minHeight: 44)
+                                            .background(.blue.opacity(0.13), in: .rect(cornerRadius: 12))
+                                    }
+                                    .accessibilityLabel("Log \(option) reps")
+                                    .accessibilityIdentifier("quickReps\(option)")
+                                }
+                            }
+                        }
+                    }
                     if sessionManager.hasReachedCurrentExerciseTarget {
                         finishExerciseButton(isPrimary: true)
                         HStack(spacing: Theme.Spacing.md) {
@@ -522,7 +578,7 @@ struct ActiveSessionView: View {
     private func finishExerciseButton(isPrimary: Bool) -> some View {
         Button(action: finishExercise) {
             HStack {
-                Text("Finish Exercise")
+                Text(alreadyLoggedTarget ? "Next Exercise" : "Finish Exercise")
                     .font(isPrimary ? .system(.title2, design: .rounded, weight: .bold) : .system(.headline, design: .rounded, weight: .semibold))
                 if !isPrimary {
                     Image(systemName: "arrow.right")
@@ -615,12 +671,18 @@ struct ActiveSessionView: View {
             sessionManager.logDurationSet(minutes: durationValue)
         }
 
+        updateInputDefaults()
         setLogged.toggle()
         sessionManager.startTimer()
     }
 
+    private var alreadyLoggedTarget: Bool {
+        guard let target = sessionManager.currentTargetSets else { return false }
+        return sessionManager.currentSetNumber > target
+    }
+
     private func finishExercise() {
-        if let exercise = sessionManager.currentExercise {
+        if !alreadyLoggedTarget, let exercise = sessionManager.currentExercise {
             if exercise.hasTarget {
                 if let weightValue = Double(weight),
                    let repsValue = Int(reps),
@@ -672,7 +734,9 @@ struct ActiveSessionView: View {
                     weight = ""
                 }
 
-                if let maxReps = exercise.maxReps {
+                if sessionManager.activeSession?.isReturn == true, let minimum = exercise.minReps {
+                    reps = String(minimum)
+                } else if let maxReps = exercise.maxReps {
                     reps = "\(maxReps)"
                 } else if let minReps = exercise.minReps {
                     reps = "\(minReps)"
@@ -722,7 +786,10 @@ struct NextExercisePickerView: View {
                                     .font(.headline)
                                     .foregroundColor(.primary)
 
-                                if let target = exercise.targetString {
+                                if sessionManager.activeSession?.plannedCount(for: exercise) == 0 {
+                                    Text("Optional").font(.caption).foregroundStyle(.orange)
+                                }
+                                if let target = sessionManager.activeSession?.targetDescription(for: exercise) ?? exercise.targetString(for: sessionManager.currentLocation) {
                                     Text(target)
                                         .font(.subheadline)
                                         .foregroundColor(.secondary)
@@ -736,6 +803,14 @@ struct NextExercisePickerView: View {
                     Text(isStartingExercise ? "Select your starting exercise" : "Select your next exercise")
                 } footer: {
                     Text(isStartingExercise ? "Choose which exercise you want to start with." : "Choose which exercise you want to perform next.")
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if !isStartingExercise && exercisesToShow.allSatisfy({ sessionManager.activeSession?.plannedCount(for: $0) == 0 }) {
+                    Button("Finish without extras") {
+                        dismiss()
+                        sessionManager.endSession()
+                    }.buttonStyle(.borderedProminent).padding()
                 }
             }
             .navigationTitle(isStartingExercise ? "Starting Exercise" : "Next Exercise")
@@ -776,7 +851,7 @@ struct ReplacementExercisePickerView: View {
                                         .font(.headline)
                                         .foregroundColor(.primary)
 
-                                    if let target = exercise.targetString {
+                                    if let target = exercise.targetString(for: sessionManager.currentLocation) {
                                         Text(target)
                                             .font(.subheadline)
                                             .foregroundColor(.secondary)
@@ -807,6 +882,31 @@ struct ReplacementExercisePickerView: View {
     }
 }
 
+private struct RepGoalView: View {
+    let goal: RepGoal
+    let comeback: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Label(comeback ? "Return goal" : "Today's reps", systemImage: "target")
+                Spacer()
+                Text("\(goal.completed) / \(goal.goal)").monospacedDigit()
+            }.font(.headline)
+            ProgressView(value: Double(min(goal.completed, goal.goal)), total: Double(goal.goal))
+            Text("\(comeback ? "Before break" : "Last time")  \(goal.last.map(String.init).joined(separator: " · "))")
+            if !comeback {
+                Text(goal.completed > goal.best ? "New rep record!" :
+                    "Best \(goal.best) · \(goal.best + 1 - goal.completed) more for a record")
+                    .foregroundStyle(goal.completed > goal.best ? Color.green : Color.secondary)
+            }
+        }
+        .font(.subheadline)
+        .padding()
+        .background(.blue.opacity(0.08), in: .rect(cornerRadius: 16))
+    }
+}
+
 private struct ProgressionBannerView: View {
     let suggestion: ProgressionSuggestion
 
@@ -817,7 +917,7 @@ private struct ProgressionBannerView: View {
                     .foregroundStyle(.green)
                     .font(.title3)
 
-                Text("Time to level up")
+                Text(suggestion.basis.assisted ? "Try less assistance" : "Time to level up")
                     .font(.subheadline)
                     .fontWeight(.semibold)
 

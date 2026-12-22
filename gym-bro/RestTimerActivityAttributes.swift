@@ -10,7 +10,7 @@ import Foundation
 
 // MARK: - Timer State
 
-enum TimerState: String, Codable {
+nonisolated enum TimerState: String, Codable {
     case idle
     case restTimerRunning
     case transitionTimerRunning
@@ -20,14 +20,14 @@ enum TimerState: String, Codable {
 
 // MARK: - Activity Attributes
 
-struct RestTimerActivityAttributes: ActivityAttributes {
+nonisolated struct RestTimerActivityAttributes: ActivityAttributes {
     // Empty attributes since content is dynamic throughout the workout
 }
 
 // MARK: - Content State
 
 extension RestTimerActivityAttributes {
-    struct ContentState: Codable, Hashable {
+    nonisolated struct ContentState: Codable, Hashable {
         // Current state
         var timerState: TimerState
         

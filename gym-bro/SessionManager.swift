@@ -21,6 +21,8 @@ class SessionManager: Identifiable, Hashable {
 
     // MARK: - Session State
 
+    private var pendingPlan: TrainingPlan?
+    var finishedSession: WorkoutSession?
     var currentSplit: Split?
     var pendingSplit: Split?
 
@@ -83,8 +85,13 @@ class SessionManager: Identifiable, Hashable {
         return setsForCurrentExercise.count + 1
     }
 
+    var currentTargetSets: Int? {
+        guard let exercise = currentExercise else { return nil }
+        return activeSession?.targetSets(for: exercise) ?? exercise.targetSets
+    }
+
     var hasReachedCurrentExerciseTarget: Bool {
-        guard let targetSets = currentExercise?.targetSets else { return false }
+        guard let targetSets = currentTargetSets else { return false }
         return currentSetNumber >= targetSets
     }
 
@@ -120,9 +127,11 @@ class SessionManager: Identifiable, Hashable {
         }
         let completedExerciseIds = Set((session.sets ?? []).compactMap { $0.exercise?.id })
         let currentExerciseId = currentExercise?.id
-        return sessionExercises.filter { exercise in
+        let upcoming = sessionExercises.filter { exercise in
             exercise.id != currentExerciseId && !completedExerciseIds.contains(exercise.id)
         }
+        return upcoming.filter { session.plannedCount(for: $0) != 0 }
+            + upcoming.filter { session.plannedCount(for: $0) == 0 }
     }
 
     var categoryAlternatives: [Exercise] {
@@ -135,7 +144,8 @@ class SessionManager: Identifiable, Hashable {
         // current exercise): replacing with an exercise that is still coming up
         // would otherwise duplicate it in the session list.
         let plannedIds = Set(sessionExercises.map { $0.id })
-        return exercises.filter { !plannedIds.contains($0.id) }
+        return exercises.filter { $0.archivedAt == nil && !plannedIds.contains($0.id) }
+            .sorted { $0.name < $1.name }
     }
 
     // MARK: - Session Management
@@ -146,15 +156,21 @@ class SessionManager: Identifiable, Hashable {
         WatchWorkoutBridge.shared.connect(to: self)
     }
 
-    func startSession(for split: Split, location: GymLocation? = nil, context: ModelContext) {
+    func startSession(for split: Split, location: GymLocation? = nil, context: ModelContext,
+                      plan: TrainingPlan? = nil, quickStart: Bool = false) {
+        guard activeSession == nil, !split.orderedExercises.isEmpty else { return }
+        finishedSession = nil
+        pendingPlan = plan
         self.pendingSplit = split
         self.currentLocation = location
         self.modelContext = context
         // Snapshot the split's exercises once, up front, in the user's planned
         // order. From here on the session works exclusively against this stable copy.
-        self.sessionExercises = split.orderedExercises
+        self.sessionExercises = plan?.exercises ?? split.orderedExercises
 
-        if sessionExercises.count > 1 {
+        if quickStart {
+            startSessionWithExercise(at: plan?.counts.firstIndex(where: { $0 > 0 }) ?? 0)
+        } else if sessionExercises.count > 1 {
             self.isChoosingStartingExercise = true
         } else {
             startSessionWithExercise(at: 0)
@@ -169,8 +185,16 @@ class SessionManager: Identifiable, Hashable {
         self.transitionToExercise = nil
 
         let session = WorkoutPersistence.createSession(for: split, at: index, location: currentLocation, in: context)
+        session.plannedExerciseIDs = sessionExercises.map(\.id)
+        session.sessionExerciseIDs = session.plannedExerciseIDs
+        session.plannedSetCounts = pendingPlan?.counts
+        session.finishBy = pendingPlan?.finishBy
+        session.isReturn = pendingPlan?.isReturn ?? false
+        session.currentExerciseID = currentExercise?.id
         self.activeSession = session
         self.pendingSplit = nil
+        self.pendingPlan = nil
+        try? context.save()
 
         let exerciseName = currentExercise?.name
         let setNum = currentSetNumber
@@ -188,20 +212,72 @@ class SessionManager: Identifiable, Hashable {
         }
     }
 
+    func cancelStart() {
+        pendingSplit = nil
+        pendingPlan = nil
+        isChoosingStartingExercise = false
+        sessionExercises = []
+    }
+
+    @discardableResult
+    func resume(_ session: WorkoutSession, context: ModelContext) -> Bool {
+        guard activeSession == nil, session.endTime == nil, let split = session.split else { return false }
+        let catalog = (try? context.fetch(FetchDescriptor<Exercise>())) ?? []
+        let ids = session.sessionExerciseIDs ?? split.orderedExercises.map(\.id)
+        let items = ids.compactMap { id in catalog.first { $0.id == id } }
+        guard !items.isEmpty, items.count == ids.count else { return false }
+        modelContext = context
+        finishedSession = nil
+        currentSplit = split
+        currentLocation = session.gymLocation
+        sessionExercises = items
+        activeSession = session
+        let last = lastSet?.exercise
+        let logged = session.sets ?? []
+        let unfinished = items.first { item in
+            logged.filter { $0.exercise?.id == item.id }.count < (session.targetSets(for: item) ?? 1)
+        }
+        let preferred = session.currentExerciseID ?? unfinished?.id ?? last?.id
+        currentExerciseIndex = items.firstIndex { $0.id == preferred } ?? 0
+        transitionToExercise = nil
+        if let exercise = currentExercise {
+            WorkoutLiveActivityManager.shared.startWorkoutActivity(exerciseName: exercise.name, setNumber: currentSetNumber)
+            if let end = session.pauseEnds, end > .now {
+                transitionToExercise = session.isTransition ? exercise : nil
+                startTimer(resumingUntil: end)
+            } else {
+                finishPause(at: session.pauseEnds ?? .now)
+            }
+        }
+        WatchWorkoutBridge.shared.startCompanionWorkout()
+        return true
+    }
+
+    func closeInterrupted(_ session: WorkoutSession, context: ModelContext) {
+        guard session.endTime == nil, session.id != activeSession?.id else { return }
+        let last = (session.sets ?? []).map { $0.endTime ?? $0.startTime }.max() ?? session.startTime
+        // Preserve the actual last log, even for a sub-second workout. Only
+        // empty or invalid intervals need a synthetic nonzero duration.
+        session.endTime = last > session.startTime ? last : session.startTime.addingTimeInterval(1)
+        session.pauseBegan = nil
+        session.pauseEnds = nil
+        session.studyToken = nil
+        WorkoutPersistence.recomputeDerivedState(for: session, in: context)
+        try? context.save()
+        WorkoutExport.scheduleExport(from: context, backup: true)
+    }
+
     func logSet(weight: Double, reps: Int) {
         guard let session = activeSession,
               let exercise = currentExercise,
               let context = modelContext else {
             return
         }
-        let wasTimerActive = isRestTimerActive || isTimerExpired
         WorkoutPersistence.logWeightSet(
             weight: weight,
             reps: reps,
             exercise: exercise,
             session: session,
-            previousSet: lastSet,
-            wasTimerActive: wasTimerActive,
             in: context
         )
         WatchWorkoutBridge.shared.publishCurrentState()
@@ -213,13 +289,10 @@ class SessionManager: Identifiable, Hashable {
               let context = modelContext else {
             return
         }
-        let wasTimerActive = isRestTimerActive || isTimerExpired
         WorkoutPersistence.logDurationSet(
             minutes: minutes,
             exercise: exercise,
             session: session,
-            previousSet: lastSet,
-            wasTimerActive: wasTimerActive,
             in: context
         )
         WatchWorkoutBridge.shared.publishCurrentState()
@@ -236,7 +309,7 @@ class SessionManager: Identifiable, Hashable {
 
         let remaining = remainingExercisesInSplit
 
-        if remaining.count > 1 {
+        if remaining.count > 1 || remaining.first.map({ activeSession?.plannedCount(for: $0) == 0 }) == true {
             isChoosingNextExercise = true
             return true
         } else if let next = remaining.first {
@@ -260,7 +333,13 @@ class SessionManager: Identifiable, Hashable {
             return
         }
 
+        if activeSession?.plannedExerciseIDs == nil {
+            activeSession?.plannedExerciseIDs = sessionExercises.map(\.id)
+        }
         sessionExercises[currentExerciseIndex] = replacement
+        activeSession?.sessionExerciseIDs = sessionExercises.map(\.id)
+        activeSession?.currentExerciseID = replacement.id
+        try? modelContext?.save()
         isChoosingReplacement = false
 
         Task { @MainActor in
@@ -288,6 +367,7 @@ class SessionManager: Identifiable, Hashable {
                 stopTimer()
             }
             currentExerciseIndex = index
+            activeSession?.currentExerciseID = exercise.id
             transitionToExercise = exercise
             startTimer()
         }
@@ -299,8 +379,11 @@ class SessionManager: Identifiable, Hashable {
             return
         }
 
+        if isRestTimerActive { stopTimer() }
         WorkoutPersistence.endSession(session, split: currentSplit, in: context)
-        WorkoutExport.scheduleExport(from: context)
+        WorkoutExport.scheduleExport(from: context, backup: true)
+        finishedSession = session
+        isChoosingNextExercise = false
 
         activeSession = nil
         currentSplit = nil
@@ -308,10 +391,6 @@ class SessionManager: Identifiable, Hashable {
         currentExerciseIndex = 0
         transitionToExercise = nil
         currentLocation = nil
-
-        if isRestTimerActive {
-            toggleTimer()
-        }
 
         Task { @MainActor in
             WorkoutLiveActivityManager.shared.endWorkoutActivity()
@@ -329,13 +408,15 @@ class SessionManager: Identifiable, Hashable {
         }
     }
 
-    func startTimer() {
+    func startTimer(resumingUntil end: Date? = nil) {
         Task { @MainActor in
             WorkoutLiveActivityManager.shared.requestNotificationAuthorization()
         }
 
         let duration: TimeInterval
-        if transitionToExercise != nil {
+        if let end {
+            duration = max(0.1, end.timeIntervalSinceNow)
+        } else if transitionToExercise != nil {
             duration = settings?.defaultTransitionTimerDuration ?? Constants.Timer.defaultTransitionDuration
         } else {
             if let exercise = currentExercise,
@@ -347,11 +428,18 @@ class SessionManager: Identifiable, Hashable {
         }
 
         timerManager.start(duration: duration)
+        if end == nil, let session = activeSession {
+            session.pauseBegan = .now
+            session.pauseEnds = timerEndDate
+            session.isTransition = transitionToExercise != nil
+            if !session.isTransition { lastSet?.restTimerUsed = true }
+            try? modelContext?.save()
+        }
         WatchWorkoutBridge.shared.publishCurrentState()
 
         // Update live activity
         if let transition = transitionToExercise {
-            let target = transition.targetString(for: currentLocation)
+            let target = activeSession?.targetDescription(for: transition)
             let notes = transition.effectiveNotes(for: currentLocation)
             Task { @MainActor in
                 WorkoutLiveActivityManager.shared.startTransitionTimer(
@@ -368,7 +456,7 @@ class SessionManager: Identifiable, Hashable {
                     currentSetNumber: currentSetNumber,
                     duration: duration
                 )
-                openFlashcardsIfEnabled()
+                if end == nil { openFlashcardsIfEnabled() }
             }
         }
     }
@@ -382,10 +470,36 @@ class SessionManager: Identifiable, Hashable {
         else {
             return
         }
-        UIApplication.shared.open(Constants.StudyApp.flashcardSessionURL)
+        guard let session = activeSession, let end = timerEndDate,
+              end.timeIntervalSinceNow > 12 else { return }
+        let token = UUID()
+        session.studyToken = token
+        try? modelContext?.save()
+        UIApplication.shared.open(StudyBreak.url(end: end, token: token))
+    }
+
+    func receiveStudyResult(_ url: URL, context: ModelContext) {
+        guard let (token, count) = StudyBreak.result(url) else { return }
+        let open = FetchDescriptor<WorkoutSession>(predicate: #Predicate { $0.endTime == nil })
+        guard let session = (try? context.fetch(open))?.first(where: { $0.studyToken == token }) else { return }
+        session.studyToken = nil
+        session.cardsReviewed += count
+        try? context.save()
+    }
+
+    private func finishPause(at date: Date) {
+        guard let session = activeSession, let start = session.pauseBegan else { return }
+        if !session.isTransition, let previous = lastSet, previous.restTimerUsed == true {
+            previous.restDuration = max(0, date.timeIntervalSince(start))
+        }
+        session.pauseBegan = nil
+        session.pauseEnds = nil
+        session.isTransition = false
+        try? modelContext?.save()
     }
 
     private func stopTimer() {
+        finishPause(at: .now)
         timerManager.stop()
 
         if transitionToExercise != nil {
@@ -408,17 +522,8 @@ class SessionManager: Identifiable, Hashable {
     }
 
     func acknowledgeTimerExpiry() {
-        if isTimerExpired {
-            if let exercise = currentExercise {
-                Task { @MainActor in
-                    WorkoutLiveActivityManager.shared.acknowledgeExpiredTimer(
-                        exerciseName: exercise.name,
-                        setNumber: currentSetNumber
-                    )
-                }
-            }
-            timerManager.acknowledgeExpiry()
-            WatchWorkoutBridge.shared.publishCurrentState()
+        if isTimerExpired || (timerEndDate.map { $0 <= Date.now } ?? false) {
+            stopTimer()
         }
     }
 
@@ -431,7 +536,7 @@ class SessionManager: Identifiable, Hashable {
                 if let transition = self.transitionToExercise {
                     WorkoutLiveActivityManager.shared.setTransitionTimerExpired(
                         nextExerciseName: transition.name,
-                        target: transition.targetString(for: self.currentLocation),
+                        target: self.activeSession?.targetDescription(for: transition),
                         notes: transition.effectiveNotes(for: self.currentLocation)
                     )
                 } else if let exercise = self.currentExercise {

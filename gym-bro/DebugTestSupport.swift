@@ -92,6 +92,7 @@ enum DebugLogicTests {
         testExercisesMissingFromOrderGoLast_O3(context)
         testStartSessionUsesSplitOrder_O4(context)
         testWorkoutExportEncoder_E1(context)
+        testTrainingFeatures(context)
 
         log("==== summary: \(passCount) passed, \(knownIssueCount) known-issue, \(failCount) failed ====")
         writeReport()
@@ -166,10 +167,7 @@ enum DebugLogicTests {
 
         let suggestion = ProgressionEngine.evaluate(exercise: exercise, at: location)
         let fires = suggestion?.suggestsIncrease ?? false
-        // KNOWN ISSUE: the progression banner fires during the very session that
-        // satisfies it, because ProgressionEngine's history includes the active
-        // (unfinished) session. Pinned as characterization, not endorsed.
-        checkKnownIssue("1.progression fires mid-session (questionable: counts active session)", fires,
+        check("1.progression excludes unfinished sessions", !fires,
                         "fires=\(fires); detail=\(suggestion?.triggers.first?.detail ?? "nil")")
     }
 
@@ -821,6 +819,84 @@ enum DebugLogicTests {
         check("O4.skipped IDs follow the planned order (A before B)",
               session.skippedExerciseIds == [a.id, b.id],
               "skipped=\(session.skippedExerciseIds?.count ?? -1) ids")
+    }
+
+    private static func testTrainingFeatures(_ ctx: ModelContext) {
+        check("T1.quick options", QuickReps.options(after: 10) == [8, 9, 10, 11])
+        check("T1.no zero reps", QuickReps.options(after: 1) == [1, 2, 3, 4])
+        let f = makeReplacementFixture(ctx, tag: "T2")
+        f.split.setPriority(.key, for: f.a)
+        f.split.setPriority(.optional, for: f.c)
+        let plan = TrainingPlan(split: f.split, history: [], finishBy: Date.now.addingTimeInterval(520))
+        check("T2.deadline protects key sets and drops optional", plan.counts == [3, 0] && !plan.overBudget)
+        let short = TrainingPlan(split: f.split, history: [], finishBy: Date.now.addingTimeInterval(30))
+        check("T2.impossible deadline flagged", short.overBudget)
+        let comeback = TrainingPlan(split: f.split, history: [], isReturn: true, fewerSets: true)
+        check("T2.return keeps permanent targets", comeback.counts == [2, 2] && f.a.targetSets == 3)
+        f.manager.replaceCurrentExercise(with: f.b)
+        f.manager.logSet(weight: 25, reps: 10)
+        WorkoutPersistence.recomputeDerivedState(for: f.session, in: ctx)
+        check("T3.swap fulfills original slot", f.session.skippedExerciseIds == [f.c.id])
+        let second = SessionManager()
+        check("T3.resume same session", second.resume(f.session, context: ctx) &&
+              second.currentExercise?.id == f.b.id && second.currentSetNumber == 2)
+        second.startTimer()
+        let previous = second.lastSet
+        f.session.pauseBegan = .now.addingTimeInterval(-30)
+        second.stopTimerFromCompanion()
+        second.logSet(weight: 25, reps: 8)
+        check("T4.measured rest survives next log", previous?.restTimerUsed == true &&
+              abs((previous?.restDuration ?? 0) - 30) < 2)
+        let token = UUID()
+        f.session.studyToken = token
+        let result = URL(string: "gymbro://study?token=\(token)&count=7")!
+        second.receiveStudyResult(result, context: ctx)
+        second.receiveStudyResult(result, context: ctx)
+        check("T4.count once per break", f.session.cardsReviewed == 7)
+        check("T4.reject unknown callback", StudyBreak.result(URL(string: "gymbro://other?token=\(token)&count=7")!) == nil)
+        let latest = second.lastSet!.startTime
+        f.session.startTime = latest.addingTimeInterval(-0.5)
+        SessionManager().closeInterrupted(f.session, context: ctx)
+        check("T5.close interrupted at last set", f.session.endTime == latest)
+        f.b.archivedAt = .now
+        check("T5.archive keeps history", f.b.history?.count == 2 && !f.manager.categoryAlternatives.contains(where: { $0.id == f.b.id }))
+        f.c.archivedAt = .now
+        check("T5.archive hides exercise from plans", f.split.orderedExercises.map(\.id) == [f.a.id])
+        f.c.archivedAt = nil
+        check("T5.restore recovers position", f.split.orderedExercises.map(\.id) == [f.a.id, f.c.id])
+
+        let exercise = Exercise(name: "T6", targetWeight: 30, targetSets: 3, minReps: 8, maxReps: 10)
+        let split = Split(name: "T6", exercises: [exercise])
+        ctx.insert(exercise)
+        ctx.insert(split)
+        var history: [WorkoutSession] = []
+        for (i, weight) in [25.0, 27.5, 30].enumerated() {
+            let start = day(i - 4)
+            let workout = WorkoutSession(startTime: start, endTime: start.addingTimeInterval(600), split: split)
+            ctx.insert(workout)
+            for n in 0..<3 {
+                ctx.insert(WorkoutSet(startTime: start.addingTimeInterval(Double(n) * 200),
+                                      weight: weight, reps: 10, exercise: exercise, session: workout))
+            }
+            history.append(workout)
+        }
+        try? ctx.save()
+        check("T6.learn weight step", exercise.learnedIncrement(at: nil) == 2.5)
+        check("T6.next real pin", ProgressionEngine.evaluate(exercise: exercise, at: nil)?.suggestedWeight == 32.5)
+        exercise.isAssisted = true
+        check("T6.less assistance", ProgressionEngine.evaluate(exercise: exercise, at: nil)?.suggestedWeight == 27.5)
+        let current = WorkoutSession(startTime: .now, split: split)
+        ctx.insert(current)
+        let goal = RepGoal.make(for: exercise, session: current, weight: 30, count: 3)
+        check("T7.rep goal matches load and count", goal?.goal == 31 && goal?.best == 30)
+        current.isReturn = true
+        check("T7.comeback goal", RepGoal.make(for: exercise, session: current, weight: 30, count: 3)?.goal == 27)
+        let prediction = WorkoutPredictor(currentSession: current, split: split, allSessions: history,
+                                          completedExercises: [], currentExercise: exercise, remainingExercises: [])
+            .generatePrediction()
+        check("T8.constant durations stay constant", abs((prediction.timeRemaining ?? 0) - 400) < 0.1)
+        history[1].splitId = f.split.id
+        check("T9.next split follows history", TrainingHistory.suggestedSplit([split, f.split], history: history)?.id == f.split.id)
     }
 
     // MARK: - E1: JSON export encoder (structure, offset, minutes -> seconds, ordering)

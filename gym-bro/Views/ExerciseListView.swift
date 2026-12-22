@@ -14,24 +14,17 @@ private let logger = Logger(subsystem: "com.gym-bro", category: "ExerciseListVie
 struct ExerciseListView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Exercise.name) private var exercises: [Exercise]
-    @Query(filter: #Predicate<WorkoutSession> { $0.endTime == nil })
-    private var activeSessions: [WorkoutSession]
-
     @State private var isPresentingAddSheet = false
     @State private var searchText = ""
+    @State private var showingArchive = false
 
     private var filteredExercises: [Exercise] {
-        if searchText.isEmpty {
-            return exercises
-        }
-        return exercises.filter {
+        let visible = exercises.filter { ($0.archivedAt != nil) == showingArchive }
+        if searchText.isEmpty { return visible }
+        return visible.filter {
             $0.name.localizedCaseInsensitiveContains(searchText) ||
             ($0.category?.name.localizedCaseInsensitiveContains(searchText) ?? false)
         }
-    }
-
-    private var activeExerciseIDs: Set<UUID> {
-        Set(activeSessions.flatMap { $0.split?.exercises ?? [] }.map { $0.id })
     }
 
     var body: some View {
@@ -43,9 +36,12 @@ struct ExerciseListView: View {
                     exerciseList
                 }
             }
-            .navigationTitle("Exercises")
+            .navigationTitle(showingArchive ? "Archived" : "Exercises")
             .searchable(text: $searchText, prompt: "Search exercises")
             .toolbar {
+                Button(showingArchive ? "Active" : "Archive", systemImage: showingArchive ? "dumbbell" : "archivebox") {
+                    showingArchive.toggle()
+                }
                 Button("Add", systemImage: "plus") {
                     isPresentingAddSheet = true
                 }
@@ -112,30 +108,25 @@ struct ExerciseListView: View {
                     .padding(.vertical, Theme.Spacing.xs)
                 }
                 .swipeActions(edge: .trailing) {
-                    if !activeExerciseIDs.contains(exercise.id) {
-                        Button(role: .destructive) {
-                            withAnimation {
-                                deleteExercise(exercise)
-                            }
-                        } label: {
-                            Label("Delete", systemImage: "trash")
-                        }
+                    if showingArchive {
+                        Button("Restore", systemImage: "arrow.uturn.backward") {
+                            exercise.archivedAt = nil
+                            try? modelContext.save()
+                        }.tint(.green)
+                    } else {
+                        Button("Archive", systemImage: "archivebox") {
+                            exercise.archivedAt = .now
+                            try? modelContext.save()
+                        }.tint(.orange)
                     }
                 }
             }
         }
-    }
-
-    /// Deletes an exercise everywhere. SwiftData prunes it from each split's
-    /// `exercises` relationship on its own, but not from the split's explicit
-    /// `exerciseOrder`, so unlink it through `removeExercise` first to keep the
-    /// two representations in sync (`orderedExercises` tolerates stale IDs, but
-    /// they would otherwise accumulate forever).
-    private func deleteExercise(_ exercise: Exercise) {
-        for split in exercise.splits ?? [] {
-            split.removeExercise(exercise)
+        .overlay {
+            if filteredExercises.isEmpty {
+                ContentUnavailableView(showingArchive ? "No archived exercises" : "No matching exercises", systemImage: "archivebox")
+            }
         }
-        modelContext.delete(exercise)
     }
 }
 
@@ -151,6 +142,9 @@ struct ExerciseFormView: View {
     @State private var notes = ""
     @State private var selectedCategory: ExerciseCategory?
 
+    @State private var assisted = false
+    @State private var increment = ""
+    @State private var profileStep = ""
     @State private var hasTarget = true
     @State private var targetSets = 4
     @State private var targetWeight = 10.0
@@ -197,6 +191,19 @@ struct ExerciseFormView: View {
             }
 
             if hasTarget {
+                Section {
+                    Toggle("Counterweight assistance", isOn: $assisted)
+                    TextField("Weight step in kg · Auto", text: $increment).keyboardType(.decimalPad)
+                    if let learned = exercise?.learnedIncrement(at: nil) {
+                        Button("Use learned step · \(ProgressionEngine.formatWeight(learned))") {
+                            increment = String(learned)
+                        }
+                    }
+                } header: {
+                    Text("Equipment")
+                } footer: {
+                    Text("Leave the step empty to learn it from your logged weights. For assisted dips or pull-ups, enable assistance only if you enter the counterweight. Less assistance means more work.")
+                }
                 Section("Target") {
                     Stepper(
                         "**\(targetSets) sets**",
@@ -234,6 +241,7 @@ struct ExerciseFormView: View {
                         ForEach(profiles) { profile in
                             Button {
                                 editingProfile = profile
+                                profileStep = profile.weightIncrement.map { String($0) } ?? ""
                                 profileWeight = profile.targetWeight.map { String(format: "%.1f", $0) } ?? ""
                                 profileNotes = profile.notes ?? ""
                             } label: {
@@ -319,11 +327,13 @@ struct ExerciseFormView: View {
             Button("Save") {
                 save()
             }
-            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (hasTarget && !increment.isEmpty && step(increment) == nil))
         }
         .onAppear {
             if let exercise = exercise {
                 name = exercise.name
+                assisted = exercise.isAssisted
+                increment = exercise.weightIncrement.map { String($0) } ?? ""
                 notes = exercise.notes ?? ""
                 selectedCategory = exercise.category
                 hasTarget = exercise.hasTarget
@@ -359,19 +369,27 @@ struct ExerciseFormView: View {
         )) {
             TextField("Weight (kg)", text: $profileWeight)
                 .keyboardType(.decimalPad)
+            TextField("Weight step in kg · Auto", text: $profileStep).keyboardType(.decimalPad)
             TextField("Notes", text: $profileNotes)
             Button("Cancel", role: .cancel) {
                 editingProfile = nil
             }
             Button("Save") {
                 if let profile = editingProfile {
+                    profile.weightIncrement = step(profileStep)
                     profile.targetWeight = Double(profileWeight.replacingOccurrences(of: ",", with: "."))
                     let trimmedNotes = profileNotes.trimmingCharacters(in: .whitespacesAndNewlines)
                     profile.notes = trimmedNotes.isEmpty ? nil : trimmedNotes
                 }
                 editingProfile = nil
-            }
+            }.disabled(!profileStep.isEmpty && step(profileStep) == nil)
         }
+    }
+
+    private func step(_ text: String) -> Double? {
+        guard let value = Double(text.replacingOccurrences(of: ",", with: ".")),
+              (0.1...100).contains(value) else { return nil }
+        return value
     }
 
     private func addProfile(for location: GymLocation) {
@@ -385,6 +403,8 @@ struct ExerciseFormView: View {
     private func save() {
         if let exercise = exercise {
             exercise.name = name
+            exercise.isAssisted = assisted && hasTarget
+            exercise.weightIncrement = step(increment)
             exercise.notes = !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? notes : nil
             exercise.category = selectedCategory
             exercise.targetWeight = hasTarget ? targetWeight : nil
@@ -403,6 +423,8 @@ struct ExerciseFormView: View {
                 restTimerDurationOverride: hasRestTimerOverride ? restTimerOverride : nil
             )
             newExercise.category = selectedCategory
+            newExercise.isAssisted = assisted && hasTarget
+            newExercise.weightIncrement = step(increment)
             modelContext.insert(newExercise)
         }
 

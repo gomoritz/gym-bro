@@ -53,7 +53,7 @@ class WorkoutPredictor {
         }
 
         // Add time for remaining exercises
-        for exercise in remainingExercises {
+        for exercise in remainingExercises where currentSession.plannedCount(for: exercise) != 0 {
             if let pred = exercisePredictions[exercise.id],
                let duration = pred.estimatedDuration {
                 let adjustedDuration = duration * (1.0 - (pred.skipProbability * Constants.Prediction.skipProbabilityDampeningFactor))
@@ -125,6 +125,7 @@ class WorkoutPredictor {
 
     private func predictExercise(_ exercise: Exercise, in sessions: [WorkoutSession]) -> ExercisePrediction {
         var durations: [TimeInterval] = []
+        var totalWeight = 0.0
         var setCounts: [Int] = []
         var hasEnhancedData = false
 
@@ -174,10 +175,11 @@ class WorkoutPredictor {
 
             if let duration = exerciseDuration {
                 durations.append(duration * recencyWeight)
+                totalWeight += recencyWeight
             }
         }
 
-        let estimatedDuration = durations.isEmpty ? nil : durations.reduce(0, +) / Double(durations.count)
+        let estimatedDuration = totalWeight > 0 ? durations.reduce(0, +) / totalWeight : nil
         let estimatedSets = setCounts.isEmpty ? exercise.targetSets : Int(Double(setCounts.reduce(0, +)) / Double(setCounts.count))
 
         var adjustedDuration = estimatedDuration
@@ -190,11 +192,18 @@ class WorkoutPredictor {
             }
         }
 
+        let planned = currentSession.plannedCount(for: exercise)
+        if let planned, planned > 0 {
+            let usual = max(1, estimatedSets ?? planned)
+            let fallback = (exercise.restTimerDurationOverride ?? Constants.Timer.defaultRestDuration) + 45
+            adjustedDuration = (adjustedDuration ?? fallback * Double(usual)) * Double(planned) / Double(usual)
+        }
+
         return ExercisePrediction(
             exerciseId: exercise.id,
             estimatedDuration: adjustedDuration,
-            estimatedSets: estimatedSets,
-            historicalSampleSize: relevantSessions.count,
+            estimatedSets: planned ?? estimatedSets,
+            historicalSampleSize: durations.count,
             skipProbability: skipProbability,
             hasEnhancedData: hasEnhancedData
         )

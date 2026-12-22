@@ -31,16 +31,9 @@ struct WorkoutPersistence {
         reps: Int,
         exercise: Exercise,
         session: WorkoutSession,
-        previousSet: WorkoutSet?,
-        wasTimerActive: Bool,
         in context: ModelContext
     ) {
         let now = Date.now
-
-        if let previous = previousSet {
-            previous.restDuration = now.timeIntervalSince(previous.startTime)
-            previous.restTimerUsed = wasTimerActive
-        }
 
         let workoutSet = WorkoutSet(
             startTime: now,
@@ -59,21 +52,21 @@ struct WorkoutPersistence {
         if exercise.history == nil { exercise.history = [] }
         exercise.history?.append(workoutSet)
 
-        if let minReps = exercise.minReps,
+        if !session.isReturn, let minReps = exercise.minReps,
            let targetWeight = exercise.targetWeight,
-           reps >= minReps && weight > targetWeight {
+           reps >= minReps && exercise.isImprovement(weight, over: targetWeight) {
             exercise.targetWeight = weight
         }
 
         // Location-aware profile updates
-        if let location = session.gymLocation {
+        if !session.isReturn, let location = session.gymLocation {
             let profile = findOrCreateProfile(exercise: exercise, location: location, in: context)
 
             if profile.targetWeight == nil {
                 profile.targetWeight = weight
             } else if let minReps = exercise.minReps,
                       let profileWeight = profile.targetWeight,
-                      reps >= minReps && weight > profileWeight {
+                      reps >= minReps && exercise.isImprovement(weight, over: profileWeight) {
                 profile.previousWeight = profileWeight
                 profile.targetWeight = weight
                 profile.lastWeightIncrease = Date.now
@@ -116,16 +109,9 @@ struct WorkoutPersistence {
         minutes: Int,
         exercise: Exercise,
         session: WorkoutSession,
-        previousSet: WorkoutSet?,
-        wasTimerActive: Bool,
         in context: ModelContext
     ) {
         let now = Date.now
-
-        if let previous = previousSet {
-            previous.restDuration = now.timeIntervalSince(previous.startTime)
-            previous.restTimerUsed = wasTimerActive
-        }
 
         let workoutSet = WorkoutSet(
             startTime: now,
@@ -152,6 +138,9 @@ struct WorkoutPersistence {
         in context: ModelContext
     ) {
         session.endTime = Date.now
+        session.pauseBegan = nil
+        session.pauseEnds = nil
+        session.studyToken = nil
         recomputeDerivedState(for: session, split: split, in: context)
         save(context: context)
     }
@@ -171,7 +160,15 @@ struct WorkoutPersistence {
         session.actualExerciseOrder = orderSeen.isEmpty ? nil : orderSeen
 
         let resolvedSplit = split ?? session.split
-        if let resolvedSplit = resolvedSplit {
+        if let planned = session.plannedExerciseIDs, let actual = session.sessionExerciseIDs {
+            let performed = Set(orderSeen)
+            let skipped = planned.enumerated().compactMap { i, original -> UUID? in
+                let alternative = actual.indices.contains(i) ? actual[i] : original
+                if let counts = session.plannedSetCounts, counts.indices.contains(i), counts[i] == 0 { return nil }
+                return performed.contains(original) || performed.contains(alternative) ? nil : original
+            }
+            session.skippedExerciseIds = skipped.isEmpty ? nil : skipped
+        } else if let resolvedSplit = resolvedSplit {
             // Planned order, so the skipped list reads in the order the user
             // laid the split out rather than in relationship order.
             let performedIds = Set(orderSeen)
@@ -208,6 +205,7 @@ struct WorkoutPersistence {
         let session = set.session
         let exercise = set.exercise
 
+        if session?.endTime != nil { WorkoutExport.saveVersion(from: context) }
         context.delete(set)
 
         // context.delete does not synchronously prune the set from the
@@ -252,6 +250,7 @@ struct WorkoutPersistence {
     }
 
     static func removeExercise(_ exercise: Exercise, from session: WorkoutSession, in context: ModelContext) {
+        if session.endTime != nil { WorkoutExport.saveVersion(from: context) }
         let toDelete = (session.sets ?? []).filter { $0.exercise?.id == exercise.id }
         for set in toDelete {
             context.delete(set)

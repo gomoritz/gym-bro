@@ -10,10 +10,10 @@ extension Exercise {
         targetString(for: nil)
     }
 
-    func targetString(for location: GymLocation?) -> String? {
+    func targetString(for location: GymLocation?, sets override: Int? = nil) -> String? {
         guard hasTarget else { return nil }
         var parts: [String] = []
-        if let sets = targetSets {
+        if let sets = override ?? targetSets {
             parts.append("\(sets) sets")
         }
         if let min = minReps, let max = maxReps {
@@ -22,6 +22,7 @@ extension Exercise {
         if let weight = effectiveTargetWeight(for: location) {
             parts.append("@ \(String(format: "%.1f", weight))kg")
         }
+        if isAssisted { parts.append("assistance") }
         return parts.joined(separator: " ")
     }
 }

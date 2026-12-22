@@ -14,6 +14,7 @@ struct ExerciseStatisticsView: View {
 
     var fixedExercise: Exercise? = nil
     var suggestionLocation: GymLocation? = nil
+    var pauseSuggestions = false
 
     @Query(sort: \Exercise.name) private var exercises: [Exercise]
 
@@ -44,16 +45,24 @@ struct ExerciseStatisticsView: View {
                     if sessionData.isEmpty {
                         noDataForExerciseView
                     } else {
-                        overviewSection(setData: setData, sessionData: sessionData)
-                        progressionSuggestionCard(for: exercise)
-                        topWeightSection(sessionData: sessionData)
-                        e1rmSection(sessionData: sessionData)
-                        volumeSection(sessionData: sessionData, exercise: exercise)
+                        if exercise.isAssisted {
+                            let least = setData.map(\.weight).min() ?? 0
+                            StatCard(title: "Least assistance", value: StatsFormat.weight(least),
+                                     icon: "arrow.down.circle.fill", color: .green)
+                            progressionSuggestionCard(for: exercise)
+                            topWeightSection(sessionData: sessionData, assisted: true)
+                        } else {
+                            overviewSection(setData: setData, sessionData: sessionData)
+                            progressionSuggestionCard(for: exercise)
+                            topWeightSection(sessionData: sessionData)
+                            e1rmSection(sessionData: sessionData)
+                            volumeSection(sessionData: sessionData, exercise: exercise)
+                        }
                         weightRepsScatterSection(setData: setData)
                         rpeSection(sessionData: sessionData)
                         targetHitRateSection(setData: setData)
                         restDurationSection(sessionData: sessionData)
-                        gymComparisonSection(sessionData: sessionData)
+                        if !exercise.isAssisted { gymComparisonSection(sessionData: sessionData) }
                     }
                 } else {
                     pickExercisePromptView
@@ -189,7 +198,9 @@ struct ExerciseStatisticsView: View {
 
     @ViewBuilder
     private func progressionSuggestionCard(for exercise: Exercise) -> some View {
-        if let suggestion = ProgressionEngine.evaluate(exercise: exercise, at: suggestionLocation) {
+        if pauseSuggestions {
+            progressionInfoCard("Weight suggestions are paused for your comeback workout.")
+        } else if let suggestion = ProgressionEngine.evaluate(exercise: exercise, at: suggestionLocation) {
             let basis = suggestion.basis
             if suggestion.suggestsIncrease {
                 VStack(alignment: .leading, spacing: Theme.Spacing.md) {
@@ -197,7 +208,7 @@ struct ExerciseStatisticsView: View {
                         Image(systemName: "arrow.up.forward.circle.fill")
                             .foregroundStyle(.green)
                             .font(.title3)
-                        Text("Increase suggested → ~\(ProgressionEngine.formatWeight(suggestion.suggestedWeight))")
+                        Text("\(exercise.isAssisted ? "Reduce assistance" : "Increase suggested") → ~\(ProgressionEngine.formatWeight(suggestion.suggestedWeight))")
                             .font(.system(.headline, design: .rounded, weight: .semibold))
                         Spacer()
                     }
@@ -253,9 +264,13 @@ struct ExerciseStatisticsView: View {
     @ViewBuilder
     private func progressionBasisFooter(_ basis: ProgressionBasis) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Best e1RM \(ProgressionEngine.formatWeight(basis.bestRecentE1RM)) · target implies \(ProgressionEngine.formatWeight(basis.impliedE1RM))")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if basis.assisted {
+                Text("Lower counterweight means less assistance.")
+            } else {
+                Text("Best e1RM \(ProgressionEngine.formatWeight(basis.bestRecentE1RM)) · target implies \(ProgressionEngine.formatWeight(basis.impliedE1RM))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Text(progressionScopeText(basis))
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
@@ -290,9 +305,9 @@ struct ExerciseStatisticsView: View {
 
     // MARK: - Top Weight Chart
 
-    private func topWeightSection(sessionData: [ExerciseSessionData]) -> some View {
-        ChartCard("Top Weight", subtitle: "per session, with PRs") {
-            let prIds = personalRecordIds(sessionData: sessionData)
+    private func topWeightSection(sessionData: [ExerciseSessionData], assisted: Bool = false) -> some View {
+        ChartCard(assisted ? "Least assistance" : "Top Weight", subtitle: "per session, with PRs") {
+            let prIds = personalRecordIds(sessionData: sessionData, assisted: assisted)
             let prData = sessionData.filter { prIds.contains($0.id) }
 
             Chart {
@@ -772,7 +787,8 @@ struct ExerciseStatisticsView: View {
         var result: [ExerciseSessionData] = []
 
         for (sessionId, sets) in grouped {
-            let topWeight = sets.map { $0.weight }.max() ?? 0
+            let weights = sets.map(\.weight)
+            let topWeight = (resolvedExercise?.isAssisted == true ? weights.min() : weights.max()) ?? 0
             let topE1RM = sets.map { epley(weight: $0.weight, reps: $0.reps) }.max() ?? 0
             let volume = sets.reduce(0) { $0 + $1.weight * Double($1.reps) }
             let rpes = sets.compactMap { $0.rpe }.map(Double.init)
@@ -810,11 +826,11 @@ struct ExerciseStatisticsView: View {
         return result.sorted { $0.date < $1.date }
     }
 
-    private func personalRecordIds(sessionData: [ExerciseSessionData]) -> Set<UUID> {
+    private func personalRecordIds(sessionData: [ExerciseSessionData], assisted: Bool) -> Set<UUID> {
         var result: Set<UUID> = []
-        var maxSoFar: Double = 0
+        var maxSoFar: Double = assisted ? .infinity : 0
         for s in sessionData {
-            if s.topWeight > maxSoFar {
+            if (assisted ? s.topWeight < maxSoFar : s.topWeight > maxSoFar) {
                 result.insert(s.id)
                 maxSoFar = s.topWeight
             }
@@ -961,13 +977,15 @@ private struct ExercisePickerSheet: View {
 struct ExerciseStatsDetailView: View {
     let exercise: Exercise
     var location: GymLocation? = nil
+    var pauseSuggestions = false
     @State private var timeRange: StatsTimeRange = .threeMonths
 
     var body: some View {
         ExerciseStatisticsView(
             timeRange: $timeRange,
             fixedExercise: exercise,
-            suggestionLocation: location
+            suggestionLocation: location,
+            pauseSuggestions: pauseSuggestions
         )
         .navigationTitle(exercise.name)
         .navigationBarTitleDisplayMode(.inline)

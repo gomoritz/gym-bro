@@ -114,6 +114,12 @@ struct WorkoutTimelineView: View {
                     }
                 }
 
+                if let deadline = sessionManager.activeSession?.finishBy {
+                    let late = (prediction.estimatedCompletionTime ?? .now) > deadline
+                    Label("Finish by \(deadline.formatted(date: .omitted, time: .shortened))", systemImage: late ? "exclamationmark.clock" : "clock")
+                        .foregroundStyle(late ? Color.orange : Color.secondary)
+                }
+
                 HStack(spacing: Theme.Spacing.lg) {
                     confidenceIndicator(prediction.confidence)
 
@@ -375,7 +381,7 @@ struct WorkoutTimelineView: View {
 
             HStack {
                 Label {
-                    if let targetSets = exercise.targetSets {
+                    if let targetSets = sessionManager.currentTargetSets {
                         Text("Set \(sessionManager.currentSetNumber) of \(targetSets)")
                             .font(.subheadline)
                             .contentTransition(.numericText())
@@ -429,7 +435,9 @@ struct WorkoutTimelineView: View {
 
                 Spacer()
 
-                if let exercisePred = prediction?.exercisePredictions[exercise.id] {
+                if sessionManager.activeSession?.plannedCount(for: exercise) == 0 {
+                    Text("Optional").font(.caption).foregroundStyle(.secondary)
+                } else if let exercisePred = prediction?.exercisePredictions[exercise.id] {
                     VStack(alignment: .trailing, spacing: Theme.Spacing.xs) {
                         if let duration = exercisePred.estimatedDuration {
                             HStack(spacing: Theme.Spacing.xs) {
@@ -514,14 +522,15 @@ struct WorkoutTimelineView: View {
         }
 
         let completed = getCompletedExercises()?.count ?? 0
-        let total = exercises.count
+        let total = exercises.filter { sessionManager.activeSession?.plannedCount(for: $0) != 0 }.count
+        guard total > 0 else { return nil }
 
         guard total > 0 else { return nil }
 
         var progress = Double(completed) / Double(total)
 
         if let currentEx = sessionManager.currentExercise,
-           let targetSets = currentEx.targetSets,
+           let targetSets = sessionManager.activeSession?.targetSets(for: currentEx),
            targetSets > 0 {
             let currentSetProgress = Double(sessionManager.currentSetNumber - 1) / Double(targetSets)
             progress += currentSetProgress / Double(total)

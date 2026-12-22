@@ -38,7 +38,7 @@ class WorkoutLiveActivityManager: NSObject {
         #if DEBUG
         // Suppress the system notification-permission alert during automated UI
         // tests; it would otherwise intercept taps on the app underneath.
-        if DebugTestFlags.seedTestData { return }
+        if DebugTestFlags.seedTestData || DebugTestFlags.runLogicTests { return }
         #endif
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { success, error in
             if let error = error {

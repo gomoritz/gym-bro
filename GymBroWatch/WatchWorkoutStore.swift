@@ -1,11 +1,14 @@
 import Foundation
 import WatchConnectivity
+import WatchKit
 
 @MainActor
 @Observable
 final class WatchWorkoutStore: NSObject {
     private(set) var snapshot: WatchWorkoutSnapshot
     private(set) var connectionError: String?
+    private var alertTask: Task<Void, Never>?
+    private var alertedUntil: Date?
     private let defaultsKey = "lastWorkoutSnapshot"
 
     override init() {
@@ -17,6 +20,7 @@ final class WatchWorkoutStore: NSObject {
         }
 
         super.init()
+        scheduleHaptic()
         guard WCSession.isSupported() else { return }
         WCSession.default.delegate = self
         WCSession.default.activate()
@@ -90,12 +94,29 @@ final class WatchWorkoutStore: NSObject {
         )
     }
 
+    // The phone may be suspended while the study app is in front.
+    private func scheduleHaptic() {
+        alertTask?.cancel()
+        guard snapshot.isWorkoutActive, snapshot.timerKind != nil,
+              let end = snapshot.timerEndDate, end != alertedUntil,
+              end.timeIntervalSinceNow > -30 else { return }
+        alertTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow)))
+            guard !Task.isCancelled, let self, self.snapshot.timerEndDate == end else { return }
+            self.alertedUntil = end
+            self.snapshot.timerExpired = true
+            WKInterfaceDevice.current().play(.notification)
+        }
+    }
+
     private func apply(_ data: Data) {
         guard let incoming = try? WatchWorkoutMessage.decode(WatchWorkoutSnapshot.self, from: data),
               incoming.revision >= snapshot.revision || incoming.sessionID != snapshot.sessionID else { return }
 
         let workoutEnded = snapshot.isWorkoutActive && !incoming.isWorkoutActive
         snapshot = incoming
+        if let end = incoming.timerEndDate, end <= .now { snapshot.timerExpired = true }
+        scheduleHaptic()
         UserDefaults.standard.set(data, forKey: defaultsKey)
         connectionError = nil
 

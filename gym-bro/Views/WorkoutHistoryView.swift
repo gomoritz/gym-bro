@@ -240,6 +240,7 @@ struct WorkoutHistoryView: View {
     }
 
     private func deleteSelectedWorkouts() {
+        WorkoutExport.saveVersion(from: modelContext)
         for sessionId in selectedSessions {
             if let session = sessions.first(where: { $0.id == sessionId }) {
                 modelContext.delete(session)

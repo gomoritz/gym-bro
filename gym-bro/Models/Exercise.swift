@@ -14,6 +14,9 @@ class Exercise: Identifiable {
 
     var name: String = ""
     var notes: String?
+    var archivedAt: Date?
+    var weightIncrement: Double?
+    var isAssisted: Bool = false
 
     var targetWeight: Double?
     var targetSets: Int?

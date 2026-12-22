@@ -95,9 +95,24 @@ struct WatchWorkoutView: View {
 
     private var setControls: some View {
         VStack(spacing: 6) {
-            Stepper(value: $weight, in: 0...500, step: 0.5) {
+            if store.snapshot.currentSetNumber > 1, let previous = store.snapshot.suggestedReps {
+                HStack(spacing: 3) {
+                    ForEach(QuickReps.options(after: previous), id: \.self) { value in
+                        Button {
+                            store.logSet(weight: weight, reps: value)
+                        } label: {
+                            Text("\(value)").bold().minimumScaleFactor(0.7)
+                                .frame(maxWidth: .infinity, minHeight: 40)
+                                .background(.blue.opacity(0.28), in: .rect(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Log \(value) reps")
+                    }
+                }
+            }
+            Stepper(value: $weight, in: 0...500, step: store.snapshot.currentExercise?.increment ?? 0.5) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Weight")
+                    Text(store.snapshot.currentExercise?.assisted == true ? "Assistance" : "Weight")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -136,6 +151,7 @@ struct WatchWorkoutView: View {
     }
 
     private func setDescription(for exercise: WatchExerciseSnapshot) -> String {
+        if let n = exercise.targetSets, store.snapshot.currentSetNumber > n { return "Target sets complete" }
         var text = "Set \(store.snapshot.currentSetNumber)"
         if let targetSets = exercise.targetSets {
             text += " of \(targetSets)"

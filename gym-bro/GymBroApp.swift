@@ -20,7 +20,7 @@ struct GymBroApp: App {
         // When running the logic-test harness, back the app with a single
         // in-memory, CloudKit-free container so the tests have an isolated store
         // and we never create a second ModelContainer for the same types.
-        if DebugTestFlags.runLogicTests {
+        if DebugTestFlags.runLogicTests || DebugTestFlags.seedTestData || DebugTestFlags.resetStore {
             let testConfig = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
             return try! ModelContainer(for: schema, configurations: [testConfig])
         }
@@ -58,6 +58,9 @@ struct GymBroApp: App {
             ContentView()
                 .environment(sessionManager)
                 .environment(settings)
+                .onOpenURL { url in
+                    sessionManager.receiveStudyResult(url, context: sharedModelContainer.mainContext)
+                }
                 .onAppear {
                     sessionManager.configure(settings: settings)
                     WorkoutExport.scheduleExport(from: sharedModelContainer.mainContext)

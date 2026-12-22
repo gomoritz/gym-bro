@@ -13,15 +13,9 @@ private let logger = Logger(subsystem: "com.gym-bro", category: "SplitDetailView
 
 struct SplitDetailView: View {
     @Environment(\.modelContext) private var modelContext
-    @Environment(SessionManager.self) private var sessionManager
-    @Query(sort: \GymLocation.sortOrder) private var locations: [GymLocation]
-
     @Bindable var split: Split
 
     @State private var isPresentingExercisePicker = false
-    @State private var isWorkoutActive = false
-    @State private var workoutStarted = false
-    @State private var showLocationPicker = false
 
     var body: some View {
         List {
@@ -34,6 +28,13 @@ struct SplitDetailView: View {
                                 Text(exercise.name)
                                     .font(.headline)
 
+                                let alternatives = (exercise.category?.exercises ?? []).filter {
+                                    $0.archivedAt == nil && !split.containsExercise($0)
+                                }.map(\.name).sorted()
+                                if !alternatives.isEmpty {
+                                    Text("Or \(alternatives.joined(separator: ", "))")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
                                 if let target = exercise.targetString {
                                     Text(target)
                                         .font(.caption)
@@ -43,6 +44,23 @@ struct SplitDetailView: View {
 
                             Spacer()
 
+                            Menu {
+                                ForEach(ExercisePriority.allCases, id: \.self) { priority in
+                                    Button {
+                                        split.setPriority(priority, for: exercise)
+                                        persist()
+                                    } label: {
+                                        if split.priority(of: exercise) == priority {
+                                            Label(priority.rawValue, systemImage: "checkmark")
+                                        } else { Text(priority.rawValue) }
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: split.priority(of: exercise) == .key ? "star.fill" :
+                                      split.priority(of: exercise) == .optional ? "clock.badge.questionmark" : "star")
+                                    .frame(width: 40, height: 44)
+                            }
+                            .accessibilityLabel("Priority for \(exercise.name): \(split.priority(of: exercise).rawValue)")
                             if let category = exercise.category {
                                 Text(category.name)
                                     .font(.caption)
@@ -74,46 +92,18 @@ struct SplitDetailView: View {
 
             if !split.orderedExercises.isEmpty {
                 Section {
-                    Button {
-                        startWorkout()
-                    } label: {
-                        HStack {
-                            Spacer()
-                            Label("Start Workout", systemImage: "play.fill")
-                                .font(.system(.title3, design: .rounded, weight: .bold))
-                            Spacer()
-                        }
-                        .foregroundStyle(.white)
-                        .frame(minHeight: Theme.TouchTarget.comfortable)
-                        .listRowBackground(
-                        LinearGradient(colors: [.blue, .blue.opacity(0.8)], startPoint: .leading, endPoint: .trailing)
-                    )
-                    }
-                    .sensoryFeedback(.impact(weight: .heavy), trigger: workoutStarted)
-                    .listRowBackground(
-                        LinearGradient(colors: [.blue, .blue.opacity(0.8)], startPoint: .leading, endPoint: .trailing)
-                    )
+                    WorkoutStartControls(split: split)
+                } footer: {
+                    Text("Tap a star to choose which exercises to keep when time is short. Exercises in the same category can be swapped during a workout.")
                 }
             }
         }
         .navigationTitle(split.name)
-        .fullScreenCover(isPresented: $isWorkoutActive) {
-            NavigationStack {
-                ActiveSessionView(sessionManager: sessionManager)
-            }
-        }
         .toolbar {
             EditButton()
         }
         .sheet(isPresented: $isPresentingExercisePicker) {
             ExercisePickerView(split: split)
-        }
-        .sheet(isPresented: $showLocationPicker) {
-            LocationPickerSheet(locations: locations) { location in
-                workoutStarted.toggle()
-                sessionManager.startSession(for: split, location: location, context: modelContext)
-                isWorkoutActive = true
-            }
         }
         .onDisappear {
             do {
@@ -121,21 +111,6 @@ struct SplitDetailView: View {
             } catch {
                 logger.error("Failed to save split changes: \(error.localizedDescription)")
             }
-        }
-    }
-
-    private func startWorkout() {
-        switch locations.count {
-        case 0:
-            workoutStarted.toggle()
-            sessionManager.startSession(for: split, context: modelContext)
-            isWorkoutActive = true
-        case 1:
-            workoutStarted.toggle()
-            sessionManager.startSession(for: split, location: locations[0], context: modelContext)
-            isWorkoutActive = true
-        default:
-            showLocationPicker = true
         }
     }
 
@@ -167,48 +142,6 @@ struct SplitDetailView: View {
     }
 }
 
-struct LocationPickerSheet: View {
-    let locations: [GymLocation]
-    let onSelect: (GymLocation) -> Void
-    @Environment(\.dismiss) var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(locations) { location in
-                        Button {
-                            dismiss()
-                            onSelect(location)
-                        } label: {
-                            HStack {
-                                Label(location.name, systemImage: "building.2")
-                                    .font(.headline)
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                            }
-                            .padding(.vertical, Theme.Spacing.xs)
-                            .frame(minHeight: Theme.TouchTarget.minimum)
-                        }
-                    }
-                } header: {
-                    Text("Select your gym location")
-                }
-            }
-            .navigationTitle("Location")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        dismiss()
-                    }
-                }
-            }
-        }
-        .presentationDetents([.medium])
-    }
-}
-
 struct ExercisePickerView: View {
     @Environment(\.dismiss) var dismiss
     @Query(sort: \Exercise.name) var allExercises: [Exercise]
@@ -217,7 +150,7 @@ struct ExercisePickerView: View {
     var body: some View {
         NavigationStack {
             List {
-                ForEach(allExercises) { exercise in
+                ForEach(allExercises.filter { $0.archivedAt == nil }) { exercise in
                     HStack {
                         VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
                             Text(exercise.name)

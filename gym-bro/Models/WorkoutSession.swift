@@ -15,6 +15,20 @@ class WorkoutSession: Identifiable {
     var startTime: Date = Date.now
     var endTime: Date?
 
+    // A slot keeps its original ID when its exercise changes for one workout.
+    // Nil arrays identify legacy sessions without a saved plan.
+    var plannedExerciseIDs: [UUID]?
+    var sessionExerciseIDs: [UUID]?
+    var plannedSetCounts: [Int]?
+    var currentExerciseID: UUID?
+    var finishBy: Date?
+    var isReturn: Bool = false
+    var pauseBegan: Date?
+    var pauseEnds: Date?
+    var isTransition: Bool = false
+    var studyToken: UUID?
+    var cardsReviewed: Int = 0
+
     // Enhanced tracking for improved predictions
     var skippedExerciseIds: [UUID]?       // IDs of exercises that were skipped
     var actualExerciseOrder: [UUID]?      // Order exercises were actually performed

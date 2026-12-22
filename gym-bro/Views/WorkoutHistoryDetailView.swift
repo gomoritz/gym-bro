@@ -64,6 +64,7 @@ struct WorkoutHistoryDetailView: View {
             titleVisibility: .visible
         ) {
             Button("Delete", role: .destructive) {
+                WorkoutExport.saveVersion(from: modelContext)
                 modelContext.delete(session)
                 dismiss()
             }
@@ -202,6 +203,12 @@ struct WorkoutHistoryDetailView: View {
             }
 
             VStack(spacing: Theme.Spacing.md) {
+                if session.cardsReviewed > 0 {
+                    InfoRow(icon: "rectangle.stack", label: "Flashcards", value: "\(session.cardsReviewed)")
+                }
+                if session.isReturn {
+                    InfoRow(icon: "arrow.uturn.backward", label: "Training mode", value: "Comeback")
+                }
                 InfoRow(icon: "calendar", label: "Date", value: dateFormatter.string(from: session.startTime))
                 InfoRow(icon: "clock", label: "Time", value: timeFormatter.string(from: session.startTime))
 
@@ -558,6 +565,13 @@ struct WorkoutHistoryDetailView: View {
                 }
             }
 
+            if let slot = session.sessionExerciseIDs?.firstIndex(of: exercise.id),
+               let planned = session.plannedExerciseIDs, planned.indices.contains(slot),
+               planned[slot] != exercise.id,
+               let original = session.split?.exercises?.first(where: { $0.id == planned[slot] }) {
+                Label("Replaced \(original.name)", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if let sets = getSetsForExercise(exercise) {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(sets.enumerated()), id: \.element.id) { index, workoutSet in
@@ -590,6 +604,8 @@ struct WorkoutHistoryDetailView: View {
                     editingSet = workoutSet
                 } label: {
                     setTimelineRowContent(workoutSet, setNumber: setNumber)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             } else {
@@ -609,7 +625,9 @@ struct WorkoutHistoryDetailView: View {
                     .font(.caption)
                     .fontWeight(.semibold)
 
-                if let volume = workoutSet.weight, let reps = workoutSet.reps {
+                if workoutSet.exercise?.isAssisted == true {
+                    Text("assistance").font(.caption).foregroundStyle(.secondary)
+                } else if let volume = workoutSet.weight, let reps = workoutSet.reps {
                     Text(String(format: "(%.0f kg)", volume * Double(reps)))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -680,7 +698,7 @@ struct WorkoutHistoryDetailView: View {
     private var totalMovedWeight: Double {
         guard let sets = session.sets else { return 0 }
         return sets.reduce(0) { total, set in
-            if let weight = set.weight, let reps = set.reps {
+            if set.exercise?.isAssisted != true, let weight = set.weight, let reps = set.reps {
                 return total + (weight * Double(reps))
             }
             return total
@@ -720,7 +738,7 @@ struct WorkoutHistoryDetailView: View {
         var volumeMap: [UUID: (exercise: Exercise, volume: Double)] = [:]
 
         for set in sets {
-            if let exercise = set.exercise, let weight = set.weight, let reps = set.reps {
+            if let exercise = set.exercise, !exercise.isAssisted, let weight = set.weight, let reps = set.reps {
                 let volume = weight * Double(reps)
                 if let existing = volumeMap[exercise.id] {
                     volumeMap[exercise.id] = (exercise, existing.volume + volume)
@@ -741,7 +759,7 @@ struct WorkoutHistoryDetailView: View {
         let volume = sets
             .filter { $0.exercise?.id == exercise.id }
             .reduce(0.0) { total, set in
-                if let weight = set.weight, let reps = set.reps {
+                if set.exercise?.isAssisted != true, let weight = set.weight, let reps = set.reps {
                     return total + (weight * Double(reps))
                 }
                 return total
@@ -770,10 +788,18 @@ struct WorkoutHistoryDetailView: View {
             guard let exercise = exerciseSets.first?.0 else { continue }
 
             let historicalSets = allSessions
-                .filter { $0.id != session.id }
+                .filter { $0.startTime < session.startTime && $0.endTime != nil }
                 .flatMap { $0.sets ?? [] }
                 .filter { $0.exercise?.id == exerciseId }
 
+            if exercise.isAssisted {
+                let best = exerciseSets.map { $0.1 }.filter { $0.weight != nil }.min { ($0.weight ?? 0) < ($1.weight ?? 0) }
+                if let weight = best?.weight, let reps = best?.reps,
+                   weight < (historicalSets.compactMap(\.weight).min() ?? .infinity) {
+                    records.append(PersonalRecord(exercise: exercise, weight: weight, reps: reps))
+                }
+                continue
+            }
             if let sessionMax = exerciseSets
                 .compactMap({ set -> (weight: Double, reps: Int)? in
                     guard let weight = set.1.weight, let reps = set.1.reps else { return nil }
@@ -820,7 +846,7 @@ struct WorkoutHistoryDetailView: View {
         guard let previous = previousSession, let previousSets = previous.sets else { return nil }
 
         let totalWeight = previousSets.reduce(0.0) { total, set in
-            if let weight = set.weight, let reps = set.reps {
+            if set.exercise?.isAssisted != true, let weight = set.weight, let reps = set.reps {
                 return total + (weight * Double(reps))
             }
             return total
@@ -860,7 +886,7 @@ struct WorkoutHistoryDetailView: View {
         }
 
         if let comparison = previousWorkoutComparison {
-            let weightDiff = ((totalMovedWeight - comparison.totalWeight) / comparison.totalWeight) * 100
+            let weightDiff = comparison.totalWeight > 0 ? ((totalMovedWeight - comparison.totalWeight) / comparison.totalWeight) * 100 : 0
             if weightDiff > 10 {
                 insights.append(String(format: "Total volume increased by %.0f%% from last workout", weightDiff))
             } else if weightDiff < -10 {

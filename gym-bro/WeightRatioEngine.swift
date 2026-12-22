@@ -48,7 +48,8 @@ struct WeightRatioEngine {
             let exerciseSets = sets.filter { $0.exercise?.id == exercise.id && $0.weight != nil }
             guard !exerciseSets.isEmpty else { continue }
 
-            let maxWeight = exerciseSets.compactMap { $0.weight }.max() ?? 0
+            let weights = exerciseSets.compactMap(\.weight)
+            let maxWeight = (exercise.isAssisted ? weights.min() : weights.max()) ?? 0
             guard maxWeight > 0 else { continue }
 
             if session.gymLocationId == sourceLocation.id {
@@ -71,12 +72,18 @@ struct WeightRatioEngine {
             }
         }
 
+        func rounded(_ value: Double) -> Double {
+            guard let step = exercise.increment(at: targetLocation),
+                  let anchor = exercise.effectiveTargetWeight(for: targetLocation) else { return roundToStep(value) }
+            let result = anchor + roundToStep(value - anchor, step: step)
+            return result > 0 ? result : anchor
+        }
         let dataPoints = pairs.count
 
         guard dataPoints > 0 else {
             // Fallback: 1:1 ratio
             return WeightSuggestion(
-                suggestedWeight: roundToStep(newSourceWeight),
+                suggestedWeight: rounded(newSourceWeight),
                 confidence: .none,
                 ratio: nil,
                 dataPoints: 0
@@ -99,7 +106,7 @@ struct WeightRatioEngine {
         }
 
         let avgRatio = weightedRatioSum / weightSum
-        let suggested = roundToStep(newSourceWeight * avgRatio)
+        let suggested = rounded(newSourceWeight * avgRatio)
 
         let confidence: SuggestionConfidence
         switch dataPoints {

@@ -28,7 +28,7 @@ struct SampleData: PreviewModifier {
     }
     
     func body(content: Content, context: ModelContainer) -> some View {
-        content.modelContainer(context)
+        content.modelContainer(context).environment(SessionManager()).environment(Settings())
     }
 }
 

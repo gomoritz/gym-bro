@@ -57,7 +57,7 @@ enum StatsTimeRange: String, CaseIterable, Identifiable {
 
 // MARK: - Shared Helpers
 
-enum StatsFormat {
+nonisolated enum StatsFormat {
     static func tonnage(_ kg: Double) -> String {
         if kg >= 1_000 {
             return String(format: "%.1f t", kg / 1_000)
@@ -700,6 +700,7 @@ struct GlobalStatisticsView: View {
     private func sessionVolume(_ session: WorkoutSession) -> Double {
         guard let sets = session.sets else { return 0 }
         return sets.reduce(0) { acc, set in
+            guard set.exercise?.isAssisted != true else { return acc }
             let w = set.weight ?? 0
             let r = Double(set.reps ?? 0)
             return acc + w * r
