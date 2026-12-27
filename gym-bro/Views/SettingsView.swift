@@ -72,7 +72,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Study App")
                 } footer: {
-                    Text("Switches to the Studium app and starts a flashcard session whenever a rest timer starts. The last 10 seconds are reserved for returning to your workout. Reviewed cards appear in your summary.")
+                    Text("Switches to the Studium app and starts a flashcard session whenever a rest timer starts. When the timer ends, Gym Bro opens again; the flashcard session stays open so you can go back and finish your card. Reviewed cards appear in your summary.")
                 }
 
                 Section("Locations") {
